@@ -10,13 +10,11 @@ import pytest
 from joserfc import jwt
 from joserfc.jwk import KeySet, RSAKey
 
-from chibchaweb.adaptadores.legado import AdaptadorSistemaLegado
 from chibchaweb.adaptadores.oauth import AdaptadorOAuth
 from chibchaweb.adaptadores.pagos import AdaptadorProcesadorPagos, AdaptadorValidadorTarjeta
-from chibchaweb.adaptadores.registrador import AdaptadorRegistradorDominio
 from chibchaweb.dominio.cuentas import TarjetaCredito
 from chibchaweb.dominio.errores import AutorizacionFallidaError, ReglaNegocioError, ValidacionError
-from chibchaweb.dominio.integraciones import FuenteLegada, PasarelaPago, ProveedorAutenticacion
+from chibchaweb.dominio.integraciones import PasarelaPago, ProveedorAutenticacion
 from tests import falsos
 
 
@@ -222,48 +220,6 @@ def test_el_cobro_fallido_del_procesador_deja_el_pago_fallido(cliente_de_prueba=
     assert pago.estado is EstadoPago.FALLIDO and s.fecha_corte == date(2026, 11, 16)
 
 
-# --- Registrador de dominios ---------------------------------------------------------------------------
-
-
-def test_registrador_transmite_el_xml():
-    recibidas = []
-
-    def manejador(peticion):
-        recibidas.append(peticion)
-        return httpx.Response(202)
-
-    AdaptadorRegistradorDominio("https://registra.test/solicitudes", cliente_http(manejador)).enviar("<x>ñ</x>")
-    assert recibidas[0].content == "<x>ñ</x>".encode()
-    assert recibidas[0].headers["content-type"].startswith("application/xml")
-
-
-def test_registrador_falla_si_el_servicio_falla():
-    with pytest.raises(httpx.HTTPStatusError):
-        AdaptadorRegistradorDominio("https://r.test", cliente_http(lambda p: httpx.Response(500))).enviar("<x/>")
-
-    def sin_red(peticion):
-        raise httpx.ConnectError("sin red", request=peticion)
-
-    with pytest.raises(httpx.ConnectError):
-        AdaptadorRegistradorDominio("https://r.test", cliente_http(sin_red)).enviar("<x/>")
-
-
-# --- Sistema legado ------------------------------------------------------------------------------------
-
-
-def test_legado_lee_las_exportaciones_del_directorio(tmp_path):
-    (tmp_path / "clientes.csv").write_text("id,nombre\n\n# comentario\nC1,Ana\nC2,Luis\n", encoding="utf-8")
-    (tmp_path / "hosting.csv").write_text("id,idCliente\nH1,C1\n", encoding="utf-8")
-    (tmp_path / "pagos.csv").write_text("id\n", encoding="utf-8")
-    adaptador = AdaptadorSistemaLegado(str(tmp_path))
-    assert isinstance(adaptador, FuenteLegada) and adaptador.origen_datos == str(tmp_path)
-    assert adaptador.leer_registros() == ["CLIENTE|C1,Ana", "CLIENTE|C2,Luis", "HOSTING|H1,C1"]
-    with pytest.raises(ValidacionError):
-        AdaptadorSistemaLegado("  ")
-    with pytest.raises(ReglaNegocioError):
-        AdaptadorSistemaLegado(str(tmp_path / "no-existe")).leer_registros()
-
-
 def test_el_contenedor_con_externos_reales_construye_los_adaptadores_reales(settings, monkeypatch):
     from config import contenedor as modulo
 
@@ -273,11 +229,9 @@ def test_el_contenedor_con_externos_reales_construye_los_adaptadores_reales(sett
     settings.OIDC_REDIRECT_URI = "http://localhost:4200/auth/callback"
     settings.URL_VALIDADOR_TARJETA = "https://v.test"
     settings.URL_PROCESADOR_PAGOS = "https://p.test"
-    settings.URL_REGISTRADOR_DOMINIOS = "https://r.test"
-    proveedor, validador, pasarela, registrador, fuente = modulo._construir_adaptadores()
+    proveedor, validador, pasarela = modulo._construir_adaptadores()
     assert isinstance(proveedor, AdaptadorOAuth) and proveedor.url_proveedor == "https://accounts.google.com"
     assert isinstance(validador, AdaptadorValidadorTarjeta) and isinstance(pasarela, AdaptadorProcesadorPagos)
-    assert isinstance(registrador, AdaptadorRegistradorDominio) and isinstance(fuente, AdaptadorSistemaLegado)
 
 
 def test_oauth_exige_secreto_y_uri_de_redireccion():

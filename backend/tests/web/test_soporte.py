@@ -1,4 +1,4 @@
-"""CU-SOP-01..03: ``/tickets`` (api.md §Soporte)."""
+"""CU-SOP-01..03 y RF-12 a RF-15: ``/tickets``. Datos de ``database/02_datos.sql`` (tickets 1 a 8; Soporte: Paola)."""
 
 from datetime import date
 
@@ -34,7 +34,7 @@ def test_cliente_registra_ticket_con_sitio_201(cliente_http, soporte):
     id = registrar(cliente_http, categoria="CORREO", idSitio=sitio["id"])
     d = campos(soporte.get(f"{BASE}/tickets/{id}"))
     assert d["estado"] == ["ABIERTO"] and d["nivel"] == ["Soporte"] and d["categoria"] == ["CORREO"]
-    assert d["sitio"] == ["tiendalaura.chibchaweb.com"] and d["reportante"] == ["Laura (cliente)"]
+    assert d["sitio"] == ["tiendalaura.chibchaweb.co"] and d["reportante"] == ["Laura (cliente)"]
     assert "movimiento" not in d
 
 
@@ -119,6 +119,9 @@ def test_mis_tickets_sin_sesion_401_y_vacio_si_no_hay(anonimo, cliente_http):
 
 
 # --- SOP-02 (RN-24) ------------------------------------------------------------------------------
+ABIERTOS_DE_LA_SEMILLA = [8, 7, 6, 4, 3, 2, 1]  # no resueltos, del más reciente al más antiguo (el 5 está resuelto)
+
+
 def test_rn24_bandeja_de_hoy_por_defecto_con_los_abiertos(cliente_http, soporte):
     id = registrar(cliente_http)
     resuelto = registrar(cliente_http, categoria="OTRA")
@@ -126,7 +129,8 @@ def test_rn24_bandeja_de_hoy_por_defecto_con_los_abiertos(cliente_http, soporte)
     hoy = date.today().isoformat()
     for consulta in ({}, {"fecha": hoy}):
         filas = soporte.get(f"{BASE}/tickets/diarios", consulta).json()
-        assert [f["id"] for f in filas] == [resuelto, id]  # creados hoy, del más reciente al más antiguo
+        # creados hoy y luego los abiertos de la semilla, del más reciente al más antiguo
+        assert [f["id"] for f in filas] == [resuelto, id, *ABIERTOS_DE_LA_SEMILLA]
     assert filas[1] == {"id": id, "titulo": "RENDIMIENTO", "subtitulo": "Soporte", "estado": "ABIERTO"}
 
 
@@ -134,7 +138,8 @@ def test_rn24_otro_dia_solo_muestra_los_abiertos(cliente_http, soporte):
     abierto = registrar(cliente_http)
     resuelto = registrar(cliente_http)
     enrutar(soporte, resuelto, False)
-    assert [f["id"] for f in soporte.get(f"{BASE}/tickets/diarios", {"fecha": "2001-01-01"}).json()] == [abierto]
+    ids = [f["id"] for f in soporte.get(f"{BASE}/tickets/diarios", {"fecha": "2001-01-01"}).json()]
+    assert ids == [abierto, *ABIERTOS_DE_LA_SEMILLA] and resuelto not in ids
 
 
 def test_bandeja_con_fecha_invalida_es_400(soporte):
@@ -155,39 +160,58 @@ def test_detalle_de_ticket_inexistente_404(soporte):
 
 
 # --- SOP-03 (RN-23) ------------------------------------------------------------------------------
-def test_rn23_escalar_204_y_queda_trazabilidad(cliente_http, soporte):
+def test_rf14_escalar_204_con_pr_escalar_ticket_y_queda_trazabilidad(cliente_http, soporte):
     id = registrar(cliente_http)
     r = enrutar(soporte, id, True, "Pasa a gestión")
     assert r.status_code == 204 and not r.content
     d = campos(soporte.get(f"{BASE}/tickets/{id}"))
-    assert d["estado"] == ["ESCALADO"] and d["nivel"] == ["Gestión"]
+    assert d["estado"] == ["ESCALADO"] and d["nivel"] == ["Gestión"]  # lo dejó el trigger RN-14
     (movimiento,) = d["movimiento"]
     fecha, responsable, estado, nivel, observacion = movimiento.split("|")
-    assert (responsable, estado, nivel, observacion) == ("Sergio Soporte", "ESCALADO", "Gestión", "Pasa a gestión")
+    assert (responsable, estado, nivel, observacion) == ("Paola Cárdenas Niño", "ESCALADO", "Gestión", "Pasa a gestión")
     assert len(fecha) == 16
 
 
-def test_rn23_resolver_204(cliente_http, soporte):
+def test_rf14_escalar_un_ticket_de_la_semilla_de_nivel_1_a_2_y_luego_a_3(soporte):
+    assert enrutar(soporte, 2, True, "Revisión del correo").status_code == 204
+    assert campos(soporte.get(f"{BASE}/tickets/2"))["nivel"] == ["Gestión"]
+    assert enrutar(soporte, 2, True, "Requiere desarrollo").status_code == 204
+    d = campos(soporte.get(f"{BASE}/tickets/2"))
+    assert d["nivel"] == ["Desarrollo"] and d["estado"] == ["ESCALADO"] and len(d["movimiento"]) == 3
+
+
+def test_rf15_resolver_204_inserta_un_movimiento_resuelto_y_el_trigger_cierra_el_ticket(cliente_http, soporte):
     id = registrar(cliente_http)
     assert enrutar(soporte, id, False, "Resuelto").status_code == 204
     d = campos(soporte.get(f"{BASE}/tickets/{id}"))
     assert d["estado"] == ["RESUELTO"] and d["nivel"] == ["Soporte"]
+    assert d["movimiento"][0].split("|")[1:] == ["Paola Cárdenas Niño", "RESUELTO", "Soporte", "Resuelto"]
 
 
-def test_rn23_en_el_ultimo_nivel_escalar_es_409(cliente_http, soporte):
-    id = registrar(cliente_http)
-    assert enrutar(soporte, id, True, "uno").status_code == 204
-    assert enrutar(soporte, id, True, "dos").status_code == 204
-    assert campos(soporte.get(f"{BASE}/tickets/{id}"))["nivel"] == ["Desarrollo"]
-    assert_error(enrutar(soporte, id, True, "tres"), 409, "ESTADO_INVALIDO")
-    assert len(campos(soporte.get(f"{BASE}/tickets/{id}"))["movimiento"]) == 2
+def test_rf15_resolver_un_ticket_de_la_semilla_lo_saca_de_la_bandeja(soporte):
+    assert enrutar(soporte, 4, False, "El DNS ya resuelve").status_code == 204
+    assert 4 not in [f["id"] for f in soporte.get(f"{BASE}/tickets/bandeja", {"nivel": 1}).json()]
+    assert campos(soporte.get(f"{BASE}/tickets/4"))["estado"] == ["RESUELTO"]
 
 
-@pytest.mark.parametrize("escalar", [True, False])
-def test_rn23_un_ticket_resuelto_es_409(cliente_http, soporte, escalar):
+def test_rf14_el_ticket_3_ya_esta_en_el_ultimo_nivel_y_la_bd_responde_422_con_su_mensaje(soporte):
+    r = enrutar(soporte, 3, True, "más arriba no hay")
+    assert_error(r, 422, "REGLA_NEGOCIO")
+    assert r.json()["mensaje"] == "El ticket 3 ya está en el nivel 3 (Desarrollo), el último nivel de servicio"
+    assert len(campos(soporte.get(f"{BASE}/tickets/3"))["movimiento"]) == 2  # no se agregó otro
+
+
+def test_rf14_el_ticket_5_resuelto_no_se_puede_escalar_422_con_el_mensaje_de_la_bd(soporte):
+    r = enrutar(soporte, 5, True, "otra vez")
+    assert_error(r, 422, "REGLA_NEGOCIO")
+    assert r.json()["mensaje"] == "El ticket 5 ya está resuelto y no se puede escalar"
+
+
+def test_rf15_resolver_dos_veces_es_409_estado_invalido(cliente_http, soporte):
     id = registrar(cliente_http)
     enrutar(soporte, id, False, "listo")
-    assert_error(enrutar(soporte, id, escalar, "otra vez"), 409, "ESTADO_INVALIDO")
+    assert_error(enrutar(soporte, id, False, "otra vez"), 409, "ESTADO_INVALIDO")
+    assert_error(enrutar(soporte, 5, False, "ya estaba"), 409, "ESTADO_INVALIDO")
 
 
 @pytest.mark.parametrize("observacion", [None, "", "   "])
@@ -206,6 +230,51 @@ def test_rn23_cuerpo_invalido_es_400(cliente_http, soporte):
 
 def test_rn23_ticket_inexistente_es_404(soporte):
     assert_error(enrutar(soporte, 999999, True), 404, "NO_ENCONTRADO")
+
+
+# --- RF-13 bandeja por nivel ---------------------------------------------------------------------
+BANDEJA = f"{BASE}/tickets/bandeja"
+
+
+def test_rf13_bandeja_del_nivel_1_del_mas_antiguo_al_mas_reciente(soporte):
+    filas = soporte.get(BANDEJA, {"nivel": 1}).json()
+    assert [f["id"] for f in filas] == [2, 4, 6, 7, 8]  # el 5 está resuelto y el 1 y el 3 están en otros niveles
+    assert filas[0] == {"id": 2, "titulo": "CORREO", "subtitulo": "Soporte", "estado": "ABIERTO"}
+
+
+def test_rf13_bandejas_de_los_niveles_2_y_3_traen_escalados(soporte):
+    assert soporte.get(BANDEJA, {"nivel": 2}).json() == [
+        {"id": 1, "titulo": "RENDIMIENTO", "subtitulo": "Gestión", "estado": "ESCALADO"}
+    ]
+    assert soporte.get(BANDEJA, {"nivel": 3}).json() == [
+        {"id": 3, "titulo": "BASE_DATOS", "subtitulo": "Desarrollo", "estado": "ESCALADO"}
+    ]
+
+
+def test_rf13_un_ticket_nuevo_llega_al_final_de_la_bandeja_del_nivel_1_y_al_escalar_cambia_de_bandeja(
+    cliente_http, soporte
+):
+    id = registrar(cliente_http)
+    assert [f["id"] for f in soporte.get(BANDEJA, {"nivel": 1}).json()][-1] == id
+    enrutar(soporte, id, True, "a gestión")
+    assert id not in [f["id"] for f in soporte.get(BANDEJA, {"nivel": 1}).json()]
+    assert [f["id"] for f in soporte.get(BANDEJA, {"nivel": 2}).json()] == [1, id]
+
+
+@pytest.mark.parametrize("consulta", [{}, {"nivel": ""}, {"nivel": 0}, {"nivel": 4}, {"nivel": "dos"}])
+def test_rf13_nivel_ausente_o_invalido_es_422_validacion_en_nivel(soporte, consulta):
+    assert_error(soporte.get(BANDEJA, consulta), 422, "VALIDACION", "nivel")
+
+
+def test_rf13_solo_con_atender_tickets(cliente_http, gestion, admin, facturacion, anonimo, soporte):
+    for http in (cliente_http, gestion, admin, facturacion):
+        assert_error(http.get(BANDEJA, {"nivel": 1}), 403, "SIN_PERMISO")
+    assert_error(anonimo.get(BANDEJA, {"nivel": 1}), 401, "NO_AUTENTICADO")
+    assert soporte.get(BANDEJA, {"nivel": 1}).status_code == 200
+
+
+def test_rf12_el_distribuidor_no_registra_tickets(distribuidor_http):
+    assert_error(distribuidor_http.post(f"{BASE}/tickets", TICKET, format="json"), 422, "REGLA_NEGOCIO")
 
 
 def test_rn23_solo_soporte_enruta(cliente_http, gestion, admin, anonimo):

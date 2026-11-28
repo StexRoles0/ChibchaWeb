@@ -1,4 +1,6 @@
-"""Conformidad con docs/modelo/servicio.md: DTO, enumeraciones y constructores de los 11 servicios."""
+"""Conformidad de la capa de servicio: DTO, enumeraciones y constructores de los 9 servicios.
+
+En la rama de Bases de Datos Avanzadas no hay servicios de dominios ni de migración (DOM y MIG quedaron fuera)."""
 
 import dataclasses
 import inspect
@@ -20,23 +22,24 @@ DTO = {
     "DistribuidorDTO": ["nombre", "documento", "correo", "telefono"],
     "ResumenDTO": ["id", "titulo", "subtitulo", "estado"],
     "DetalleDTO": ["id", "titulo", "campos"],
-    "ResultadoMigracionDTO": ["id_proceso", "validos", "invalidos", "entradas"],
+    "ChequeDTO": ["numero", "fecha_emision", "monto"],
+    "ComisionDTO": ["id", "id_distribuidor", "distribuidor", "codigo", "mes", "fecha_inicio", "fecha_fin",
+                    "clientes_referidos", "categoria", "porcentaje", "base", "monto", "pagada", "cheque"],
+    "CalculoComisionesDTO": ["mes", "liquidadas"],
+    "ResultadoCargaDTO": ["exitosos", "fallidos", "tarjetas_vencidas", "errores"],
 }  # fmt: skip
 
 # Atributos del modelo en el orden de la tabla (el __init__ los recibe en ese orden)
 SERVICIOS = {
-    "ServicioAcceso": ["proveedor", "validador", "usuarios", "catalogo", "suscripciones"],
-    "ServicioClientes": ["validador", "usuarios", "catalogo", "suscripciones"],
+    "ServicioAcceso": ["proveedor", "validador", "pasarela", "usuarios", "catalogo", "suscripciones"],
+    "ServicioClientes": ["validador", "pasarela", "usuarios", "catalogo", "suscripciones"],
     "ServicioEmpleados": ["usuarios", "catalogo"],
     "ServicioDistribuidores": ["usuarios"],
     "ServicioConsultas": ["usuarios", "tickets"],
     "ServicioFacturacion": ["pasarela", "suscripciones"],
-    "ServicioDominios": ["constructor", "registrador", "solicitudes", "usuarios"],
-    "ServicioComisiones": ["categorias", "comisiones", "usuarios", "suscripciones"],
+    "ServicioComisiones": ["comisiones"],
     "ServicioSoporte": ["consultas", "usuarios", "tickets", "catalogo", "suscripciones"],
-    "ServicioMigracion": ["fuente", "creadores", "migraciones", "usuarios", "suscripciones", "catalogo",
-                          "unidad_trabajo"],
-    "ServicioContingencia": ["gestor", "usuarios", "suscripciones", "comisiones", "solicitudes", "unidad_trabajo"],
+    "ServicioContingencia": ["gestor", "usuarios", "suscripciones", "comisiones", "unidad_trabajo"],
 }  # fmt: skip
 
 METODOS = {
@@ -47,20 +50,24 @@ METODOS = {
         "consultar_planes",
         "verificar_usuario_activo",
     ],  # el último no es del modelo: P-25
-    "ServicioClientes": ["modificar_perfil", "eliminar_perfil", "consultar_sitios"],
+    "ServicioClientes": ["modificar_perfil", "eliminar_perfil", "consultar_sitios", "contratar_hosting"],  # RF-07
     "ServicioEmpleados": ["consultar_roles", "crear_empleado", "modificar_empleado", "eliminar_empleado"],
     "ServicioDistribuidores": ["crear_distribuidor", "modificar_distribuidor", "eliminar_distribuidor"],
     "ServicioConsultas": ["consultar_basico", "consultar_detalle"],
-    "ServicioDominios": ["registrar_solicitud_dominio", "generar_y_enviar_solicitud_xml", "consultar_solicitudes"],
     "ServicioSoporte": [
         "registrar_ticket",
         "consultar_tickets_diario",
         "enrutar_por_nivel_servicio",
         "consultar_mis_tickets",
+        "consultar_bandeja",  # RF-13
     ],
     "ServicioFacturacion": ["cargar_pago"],
-    "ServicioComisiones": ["calcular_comision", "generar_cheque", "consultar_comisiones_sin_cheque"],  # P-08
-    "ServicioMigracion": ["migrar_registros_legados", "confirmar_migracion", "cancelar_migracion"],
+    "ServicioComisiones": [
+        "calcular_comisiones",  # RF-09
+        "consultar_comisiones",
+        "consultar_comisiones_de_distribuidor",  # RF-11
+        "registrar_cheque",  # RF-10
+    ],
     "ServicioContingencia": [
         "sincronizar_respaldo",
         "cambiar_algoritmo_cifrado",

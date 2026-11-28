@@ -76,7 +76,12 @@ describe('modo simulado', () => {
   });
 
   it('callback: empleado sembrado, cliente sembrado y correo nuevo (sin registrar)', async () => {
-    expect(await entrar('soporte@chibchaweb.co')).toMatchObject({ rol: 'Soporte' });
+    expect(await entrar('pcardenas@chibchaweb.co')).toMatchObject({ rol: 'Soporte' });
+    expect(await entrar('contacto@hostlatam.co')).toMatchObject({
+      tipoUsuario: 'DISTRIBUIDOR',
+      operaciones: [],
+      nombre: 'Hostlatam S.A.S.',
+    });
     expect(await entrar('steven@correo.co')).toMatchObject({ tipoUsuario: 'CLIENTE' });
     expect(await entrar('laura.gomez@correo.co')).toMatchObject({
       registrado: false,

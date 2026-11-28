@@ -12,11 +12,15 @@ from chibchaweb.dominio.repositorios import (
     RepositorioTicket,
     RepositorioUsuario,
 )
-from chibchaweb.dominio.soporte import CategoriaTicket, Ticket
+from chibchaweb.dominio.soporte import CategoriaTicket, NivelServicio, Ticket
 from chibchaweb.servicio._tiempo import ZONA
 from chibchaweb.servicio.dto import ResumenDTO
 from chibchaweb.servicio.servicios._comun import _exigir_activo, _resumen_ticket
 from chibchaweb.servicio.servicios.consultas import ServicioConsultas
+
+
+def _antiguos_primero(tickets: list[Ticket]) -> list[Ticket]:
+    return sorted(tickets, key=lambda t: (t.fecha_creacion, t.id or 0))
 
 
 def _recientes_primero(tickets: list[Ticket]) -> list[Ticket]:
@@ -70,19 +74,33 @@ class ServicioSoporte:
                 por_id[ticket.id] = ticket
         return [_resumen_ticket(t) for t in _recientes_primero(list(por_id.values()))]
 
+    def consultar_bandeja(self, nivel: str | int | None) -> list[ResumenDTO]:
+        """RF-13. Tickets ABIERTO o ESCALADO del nivel (1, 2 o 3), del más antiguo al más reciente.
+
+        Sin nivel o con uno inválido, ``ValidacionError`` en el campo ``nivel``.
+        """
+        orden = NivelServicio.validar_orden(nivel)
+        return [_resumen_ticket(t) for t in _antiguos_primero(self._tickets.buscar_bandeja(orden))]
+
     def enrutar_por_nivel_servicio(self, id_ticket: int, id_empleado: int, escalar: bool, observacion: str) -> None:
-        """CU-SOP-03 (RN-23). Escala al nivel siguiente o resuelve; el dominio valida estado, rol y observación."""
+        """RF-14 y RF-15 (RN-13, RN-14). Escala con ``pr_escalar_ticket`` o resuelve con un movimiento RESUELTO.
+
+        - Escalar: la BD valida (último nivel, ticket resuelto, empleado sin el rol Soporte, motivo) y sus errores
+          llegan como ``ReglaNegocioError`` con el mensaje de PostgreSQL.
+        - Resolver: el dominio exige la observación y que el ticket siga abierto; se inserta el movimiento y el
+          trigger RN-14 actualiza el ticket (el mapeador nunca hace UPDATE de nivel ni de estado).
+        """
         ticket = self._tickets.buscar_por_id(id_ticket)
         empleado = self._usuarios.buscar_por_id(id_empleado)
         if not isinstance(empleado, Empleado):
             raise ReglaNegocioError("Solo un empleado de soporte puede enrutar tickets")
         _exigir_activo(empleado)
         if escalar:
-            siguiente = self._catalogo.buscar_nivel_siguiente(ticket.nivel_actual)
-            ticket.escalar(siguiente, empleado, observacion)  # type: ignore[arg-type]
+            motivo = Ticket.validar_motivo(observacion)
+            self._tickets.escalar(ticket.id, empleado.id, motivo)  # type: ignore[arg-type]
         else:
             ticket.resolver(empleado, observacion)
-        self._tickets.actualizar(ticket)
+            self._tickets.actualizar(ticket)
 
     def consultar_mis_tickets(self, id_usuario: int) -> list[ResumenDTO]:
         """Tickets que reportó el usuario, del más reciente al más antiguo."""

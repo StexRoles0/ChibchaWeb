@@ -75,6 +75,7 @@ def cliente_en_sesion(correo="laura@correo.co", **cambios) -> APIClient:
 
 
 def empleado_en_sesion(correo: str) -> APIClient:
+    """Usuario de la semilla (empleado, distribuidor o cliente) que entra con el proveedor simulado."""
     http = APIClient()
     respuesta = entrar(http, correo)
     assert respuesta.status_code == 200 and respuesta.json()["registrado"] is True, respuesta.content
@@ -86,19 +87,51 @@ def cliente_http():
     return cliente_en_sesion()
 
 
+# Correos de la semilla (database/02_datos.sql); en desarrollo se entra con ``dev:<correo>``
+CORREO_ADMIN = "mrincon@chibchaweb.co"  # Marcela Rincón, Administrador (usuario 6)
+CORREO_GESTION = "jforero@chibchaweb.co"  # Julián Forero, Gestión (usuario 7)
+CORREO_SOPORTE = "pcardenas@chibchaweb.co"  # Paola Cárdenas, Soporte (usuario 8)
+CORREO_FACTURACION = "csaenz@chibchaweb.co"  # Camilo Sáenz, Facturación (usuario 11)
+CORREO_CLIENTE = "laura.mendez@gmail.com"  # cliente 12, con tarjeta vigente
+CORREO_CLIENTE_VENCIDA = "diego.alarcon@outlook.com"  # cliente 14, con la tarjeta vencida
+CORREO_DISTRIBUIDOR = "contacto@hostlatam.co"  # Hostlatam S.A.S. (distribuidor 1)
+
+
 @pytest.fixture
 def gestion():
-    return empleado_en_sesion("gestion@chibchaweb.co")
+    return empleado_en_sesion(CORREO_GESTION)
 
 
 @pytest.fixture
 def soporte():
-    return empleado_en_sesion("soporte@chibchaweb.co")
+    return empleado_en_sesion(CORREO_SOPORTE)
 
 
 @pytest.fixture
 def admin():
-    return empleado_en_sesion("admin@chibchaweb.co")
+    return empleado_en_sesion(CORREO_ADMIN)
+
+
+@pytest.fixture
+def facturacion():
+    return empleado_en_sesion(CORREO_FACTURACION)
+
+
+@pytest.fixture
+def distribuidor_http():
+    return empleado_en_sesion(CORREO_DISTRIBUIDOR)
+
+
+@pytest.fixture
+def laura():
+    """Cliente 12 de la semilla (Laura Méndez), con su sesión abierta."""
+    return empleado_en_sesion(CORREO_CLIENTE)
+
+
+@pytest.fixture
+def diego():
+    """Cliente 14 de la semilla (Diego Alarcón), con la tarjeta vencida."""
+    return empleado_en_sesion(CORREO_CLIENTE_VENCIDA)
 
 
 def assert_error(respuesta, estado: int, codigo: str, campo: str | None = None):

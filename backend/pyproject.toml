@@ -2,7 +2,7 @@
 DJANGO_SETTINGS_MODULE = "config.settings"
 pythonpath = ["."]
 testpaths = ["tests"]
-# El esquema lo aplica tests/conftest.py desde docs/schema.sql (D-03), no las migraciones.
+# El esquema lo aplica tests/conftest.py desde database/ (01_create.sql, 02_datos.sql, 03_*.sql y 05_roles.sql), no las migraciones.
 addopts = "--no-migrations"
 
 [tool.ruff]

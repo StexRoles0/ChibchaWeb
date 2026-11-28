@@ -1,1 +1,1 @@
-"""Comandos: cargar_pagos, calcular_comisiones, generar_cheques (Fase 3)."""
+"""Comandos: cargar_pagos y calcular_comisiones."""

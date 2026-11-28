@@ -1,13 +1,14 @@
-"""MapeadorSuscripcion: agregado con sitio y pagos, y sus consultas."""
+"""MapeadorSuscripcion: agregado con sitio y pagos, sus consultas y los procedimientos de la BD de RF-07 y RF-08."""
 
 from datetime import date, datetime
 from decimal import Decimal
 
 import pytest
+from django.db import connection
 
 from chibchaweb.dominio._comun import ZONA
-from chibchaweb.dominio.errores import DuplicadoError, NoEncontradoError
-from chibchaweb.dominio.facturacion import EstadoPago, Pago
+from chibchaweb.dominio.errores import DuplicadoError, NoEncontradoError, ReglaNegocioError
+from chibchaweb.dominio.facturacion import EstadoPago, Pago, ResultadoRenovacion
 from chibchaweb.dominio.hospedaje import Plataforma
 from tests.falsos import PasarelaPagoFalsa
 
@@ -31,7 +32,7 @@ def test_ida_y_vuelta_con_sitio_y_pagos(usuarios, suscripciones, cliente, nueva_
     assert (leida.paquete.nombre, leida.plan.nombre) == ("Chibcha-Oro", "Semestral")
     assert (leida.fecha_inicio, leida.fecha_corte, leida.activa) == (s.fecha_inicio, s.fecha_corte, True)
     assert (leida.sitio.subdominio, leida.sitio.dominio_propio, leida.sitio.plataforma) == (
-        "tiendalaura.chibchaweb.com",
+        "tiendalaura.chibchaweb.co",
         "tiendalaura.co",
         Plataforma.UNIX,
     )
@@ -54,7 +55,7 @@ def test_actualizar_cambia_plan_corte_y_estado(suscripciones, suscripcion, catal
     suscripcion.cambiar_paquete(catalogo.buscar_paquete(3))
     suscripcion.cambiar_plan(catalogo.buscar_plan(4))
     suscripcion.avanzar_corte()
-    suscripcion.sitio.subdominio = "otro.chibchaweb.com"
+    suscripcion.sitio.subdominio = "otro.chibchaweb.co"
     suscripcion.sitio.plataforma = Plataforma.WINDOWS
     suscripciones.actualizar(suscripcion)
     leida = suscripciones.buscar_por_id(suscripcion.id)
@@ -63,7 +64,7 @@ def test_actualizar_cambia_plan_corte_y_estado(suscripciones, suscripcion, catal
         "Anual",
         suscripcion.fecha_corte,
     )
-    assert (leida.sitio.subdominio, leida.sitio.plataforma) == ("otro.chibchaweb.com", Plataforma.WINDOWS)
+    assert (leida.sitio.subdominio, leida.sitio.plataforma) == ("otro.chibchaweb.co", Plataforma.WINDOWS)
     suscripcion.suspender()
     suscripciones.actualizar(suscripcion)
     assert suscripciones.buscar_por_id(suscripcion.id).activa is False
@@ -94,19 +95,24 @@ def test_d30_registrar_un_pago_exitoso_deja_pago_y_corte_juntos_y_uno_fallido_no
 
 
 def test_buscar_vencidas(suscripciones, suscripcion):
-    assert suscripciones.buscar_vencidas(date(2026, 11, 15)) == []
-    assert [s.id for s in suscripciones.buscar_vencidas(date(2026, 11, 16))] == [suscripcion.id]
+    """Semilla: 8 activas vencen entre el 3 y el 20 de noviembre de 2026; la 10 está inactiva."""
+    sin_la_nueva = {s.id for s in suscripciones.buscar_vencidas(date(2026, 11, 2))} - {suscripcion.id}
+    assert sin_la_nueva == set()  # a la fecha de referencia de los datos aún no vence ninguna
+    assert [s.id for s in suscripciones.buscar_vencidas(date(2026, 11, 3))] == [9]  # corta el 3 de noviembre
+    assert {s.id for s in suscripciones.buscar_vencidas(date(2026, 11, 20))} - {suscripcion.id} == {9, 3, 1, 5, 2, 8, 4}
+    assert 10 not in {s.id for s in suscripciones.buscar_vencidas(date(2030, 1, 1))}  # inactiva
+    assert suscripcion.id in {s.id for s in suscripciones.buscar_vencidas(date(2026, 11, 16))}
     suscripcion.suspender()
     suscripciones.actualizar(suscripcion)
-    assert suscripciones.buscar_vencidas(date(2030, 1, 1)) == []
+    assert suscripcion.id not in {s.id for s in suscripciones.buscar_vencidas(date(2030, 1, 1))}
 
 
 def test_buscar_por_filtro_y_sitio(suscripciones, suscripcion):
     assert [s.id for s in suscripciones.buscar_por_filtro("tiendalaura")] == [suscripcion.id]
     assert [s.id for s in suscripciones.buscar_por_filtro("laura gómez")] == [suscripcion.id]
     assert suscripciones.buscar_por_filtro("zzz") == []
-    assert len(suscripciones.buscar_por_filtro("")) == 1
-    assert suscripciones.buscar_sitio(suscripcion.sitio.id).subdominio == "tiendalaura.chibchaweb.com"
+    assert len(suscripciones.buscar_por_filtro("")) == 10 + 1  # la semilla y la nueva
+    assert suscripciones.buscar_sitio(suscripcion.sitio.id).subdominio == "tiendalaura.chibchaweb.co"
     with pytest.raises(NoEncontradoError):
         suscripciones.buscar_sitio(999999)
     with pytest.raises(NoEncontradoError):
@@ -144,3 +150,132 @@ def test_pagos_para_comision_filtra_por_distribuidor_periodo_y_estado(
     assert pagos[0].suscripcion.titular.distribuidor is distribuidor and pagos[0].esta_disponible_para_comision()
     # el último día del periodo cuenta completo
     assert len(suscripciones.buscar_pagos_para_comision(distribuidor, date(2026, 12, 15), date(2026, 12, 15))) == 1
+
+
+# --- RF-07 pr_contratar_hosting -------------------------------------------------------------------
+def _contratacion(suscripciones, cliente=12, sitio="Nuevo-Sitio.chibchaweb.co", plataforma="unix", paquete=2, plan=3,
+                  referencia="REF-OK"):  # fmt: skip
+    suscripciones.contratar_hosting(cliente, sitio, plataforma, paquete, plan, referencia)
+
+
+def test_rf07_contratar_hosting_crea_sitio_suscripcion_y_primer_pago(suscripciones):
+    _contratacion(suscripciones)
+    (nueva,) = suscripciones.buscar_por_filtro("nuevo-sitio")
+    assert nueva.sitio.subdominio == "nuevo-sitio.chibchaweb.co" and nueva.sitio.plataforma is Plataforma.UNIX
+    assert (nueva.titular.id, nueva.paquete.nombre, nueva.plan.nombre, nueva.activa) == (
+        12,
+        "Chibcha-Oro",
+        "Semestral",
+        True,
+    )
+    (hoy,) = _una("SELECT current_date")
+    assert nueva.fecha_inicio == hoy and nueva.fecha_corte > hoy  # corte = hoy + meses del plan
+    (pago,) = nueva.pagos
+    assert (pago.monto, pago.estado, pago.referencia_franquicia) == (Decimal("54.00"), EstadoPago.EXITOSO, "REF-OK")
+
+
+def _una(sql, params=None):
+    with connection.cursor() as cursor:
+        cursor.execute(sql, params)
+        return cursor.fetchone()
+
+
+@pytest.mark.parametrize(
+    ("cambios", "mensaje"),
+    [
+        ({"sitio": "laespiga.chibchaweb.co"}, "El subdominio laespiga.chibchaweb.co ya está registrado"),
+        ({"sitio": "LAESPIGA.chibchaweb.co"}, "ya está registrado"),
+        ({"referencia": None}, "La franquicia rechazó el cobro de 54.00 USD a la tarjeta terminada en 1111"),
+        ({"cliente": 14}, "La tarjeta terminada en 5904 del cliente 14 venció el 2026-10-31"),
+        ({"cliente": 999}, "El cliente 999 no existe"),
+        ({"paquete": 99}, "El paquete 99 no existe"),
+        ({"plan": 99}, "El plan de pago 99 no existe"),
+        ({"plataforma": "MAC"}, "La plataforma MAC no es válida"),
+        ({"sitio": " "}, "Debe indicar el subdominio del sitio"),
+    ],
+)
+def test_rf07_las_reglas_de_la_bd_llegan_como_regla_de_negocio_con_su_mensaje(suscripciones, cambios, mensaje):
+    antes = _una("SELECT count(*) FROM suscripcion")
+    with pytest.raises(ReglaNegocioError, match=mensaje):
+        _contratacion(suscripciones, **cambios)
+    assert _una("SELECT count(*) FROM suscripcion") == antes and _una("SELECT count(*) FROM sitio_web") == (10,)
+
+
+def test_rf07_un_cliente_inactivo_no_contrata(usuarios, suscripciones):
+    usuarios.inactivar(12)
+    with pytest.raises(ReglaNegocioError, match="El cliente 12 está inactivo y no puede contratar"):
+        _contratacion(suscripciones)
+
+
+def test_rf07_un_error_de_la_bd_dentro_de_la_transaccion_no_la_rompe(suscripciones):
+    """El CALL corre en su propio savepoint: tras el error se puede seguir usando la conexión."""
+    with pytest.raises(ReglaNegocioError):
+        _contratacion(suscripciones, referencia=None)
+    _contratacion(suscripciones)
+    assert len(suscripciones.buscar_por_filtro("nuevo-sitio")) == 1
+
+
+# --- RF-08 pr_registrar_renovacion ----------------------------------------------------------------
+def test_rf08_renovacion_exitosa_registra_el_pago_y_avanza_el_corte(suscripciones):
+    antes = suscripciones.buscar_por_id(9)  # Plata mensual, corta el 2026-11-03
+    resultado = suscripciones.registrar_renovacion(9, "REF-RENOV", date(2026, 11, 3))
+    assert resultado is ResultadoRenovacion.EXITOSO
+    despues = suscripciones.buscar_por_id(9)
+    assert despues.fecha_corte == date(2026, 12, 3) and despues.activa and antes.fecha_corte == date(2026, 11, 3)
+    nuevo = despues.pagos[-1]
+    assert (nuevo.monto, nuevo.estado, nuevo.referencia_franquicia) == (
+        Decimal("5.00"),
+        EstadoPago.EXITOSO,
+        "REF-RENOV",
+    )
+    assert len(despues.pagos) == len(antes.pagos) + 1
+
+
+def test_rf08_cobro_rechazado_deja_un_pago_fallido_y_la_suscripcion_inactiva(suscripciones):
+    assert suscripciones.registrar_renovacion(9, None, date(2026, 11, 3)) is ResultadoRenovacion.FALLIDO
+    despues = suscripciones.buscar_por_id(9)
+    assert despues.activa is False and despues.fecha_corte == date(2026, 11, 3)
+    assert (despues.pagos[-1].estado, despues.pagos[-1].referencia_franquicia) == (EstadoPago.FALLIDO, None)
+
+
+def test_rf08_tarjeta_vencida_no_registra_pago_y_deja_la_suscripcion_inactiva(suscripciones):
+    antes = len(suscripciones.buscar_por_id(3).pagos)  # cliente 14: tarjeta vencida el 2026-10-31
+    assert suscripciones.registrar_renovacion(3, None, date(2026, 11, 5)) is ResultadoRenovacion.TARJETA_VENCIDA
+    despues = suscripciones.buscar_por_id(3)
+    assert despues.activa is False and len(despues.pagos) == antes
+
+
+@pytest.mark.parametrize(
+    ("suscripcion", "fecha", "mensaje"),
+    [
+        (999, date(2026, 11, 28), "La suscripción 999 no existe"),
+        (10, date(2026, 11, 28), "La suscripción 10 está inactiva y no se renueva"),
+        (4, date(2026, 11, 5), "La suscripción 4 vence el 2026-11-20: aún no corresponde renovarla"),
+    ],
+)
+def test_rf08_los_errores_de_la_bd_son_regla_de_negocio(suscripciones, suscripcion, fecha, mensaje):
+    with pytest.raises(ReglaNegocioError, match=mensaje):
+        suscripciones.registrar_renovacion(suscripcion, "REF", fecha)
+
+
+def test_rf08_un_error_de_una_suscripcion_no_deshace_las_demas(suscripciones):
+    """Cada llamada va en su propio savepoint: la renovación 9 queda aunque la 10 falle."""
+    suscripciones.registrar_renovacion(9, "REF-A", date(2026, 11, 3))
+    with pytest.raises(ReglaNegocioError):
+        suscripciones.registrar_renovacion(10, "REF-B", date(2026, 11, 3))
+    assert suscripciones.buscar_por_id(9).fecha_corte == date(2026, 12, 3)
+
+
+def test_rn12_el_trigger_impide_un_pago_con_la_tarjeta_vencida_y_se_traduce(suscripciones):
+    """Registrar un pago a mano de la suscripción 3 (tarjeta vencida el 2026-10-31) en una fecha posterior."""
+    s = suscripciones.buscar_por_id(3)
+    pago = Pago(
+        Decimal("5.00"),
+        EstadoPago.EXITOSO,
+        s,
+        fecha=datetime(2026, 11, 5, 10, 0, tzinfo=ZONA),
+        referencia_franquicia="REF-X",
+    )
+    s.agregar_pago(pago)
+    with pytest.raises(ReglaNegocioError, match="No se puede registrar el pago del 2026-11-05"):
+        suscripciones.registrar_pago(pago)

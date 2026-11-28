@@ -20,8 +20,32 @@ describe('SesionStore', () => {
     const store = crear(of(USUARIOS_SIMULADOS.admin!));
     await store.cargar();
     expect(store.autenticada()).toBe(true);
-    expect(store.rutaInicio()).toBe('/admin');
-    expect(store.tieneOperacion('MIGRAR_DATOS')).toBe(true);
+    expect(store.rutaInicio()).toBe('/gestion');
+    expect(store.tieneOperacion('GESTIONAR_EMPLEADOS')).toBe(true);
+  });
+
+  it('la ruta de inicio de cada rol y del distribuidor', async () => {
+    const rutas: [keyof typeof USUARIOS_SIMULADOS, string][] = [
+      ['gestion', '/gestion/comisiones'],
+      ['comercial', '/gestion/clientes'],
+      ['soporte', '/soporte/bandeja'],
+      ['admin', '/gestion'],
+      ['facturacion', '/soporte/reportar'],
+      ['distribuidor', '/distribuidor'],
+      ['cliente', '/cliente'],
+    ];
+    for (const [usuario, ruta] of rutas) {
+      TestBed.resetTestingModule();
+      const store = crear(of(USUARIOS_SIMULADOS[usuario]!));
+      await store.cargar();
+      expect(store.rutaInicio(), usuario).toBe(ruta);
+    }
+    TestBed.resetTestingModule();
+    const dist = crear(of(USUARIOS_SIMULADOS.distribuidor!));
+    await dist.cargar();
+    expect(dist.esDistribuidor()).toBe(true);
+    expect(dist.esCliente()).toBe(false);
+    expect(dist.operaciones()).toEqual([]);
   });
 
   it('manda a registro cuando la identidad no está registrada', async () => {

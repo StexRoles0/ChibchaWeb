@@ -1,6 +1,15 @@
 import { ResultadoAccesoDTO } from '../dto';
 
-export type UsuarioSimulado = 'cliente' | 'gestion' | 'soporte' | 'admin' | 'pendiente' | 'anonimo';
+export type UsuarioSimulado =
+  | 'cliente'
+  | 'gestion'
+  | 'soporte'
+  | 'admin'
+  | 'facturacion'
+  | 'comercial'
+  | 'distribuidor'
+  | 'pendiente'
+  | 'anonimo';
 
 export const USUARIOS_SIMULADOS: Record<UsuarioSimulado, ResultadoAccesoDTO | null> = {
   cliente: {
@@ -13,30 +22,56 @@ export const USUARIOS_SIMULADOS: Record<UsuarioSimulado, ResultadoAccesoDTO | nu
   },
   gestion: {
     registrado: true,
-    idUsuario: 2,
-    nombre: 'Luis Pérez',
-    correo: 'gestion@chibchaweb.co',
+    idUsuario: 7,
+    nombre: 'Julián Forero',
+    correo: 'jforero@chibchaweb.co',
     tipoUsuario: 'EMPLEADO',
     rol: 'Gestión',
-    operaciones: ['GESTIONAR_EMPLEADOS', 'GESTIONAR_DISTRIBUIDORES', 'CONSULTAR_REGISTROS'],
+    operaciones: ['CALCULAR_COMISIONES', 'REGISTRAR_CHEQUES', 'CONSULTAR_REGISTROS'],
   },
   soporte: {
     registrado: true,
-    idUsuario: 3,
-    nombre: 'Ana Ruiz',
-    correo: 'soporte@chibchaweb.co',
+    idUsuario: 8,
+    nombre: 'Paula Cárdenas',
+    correo: 'pcardenas@chibchaweb.co',
     tipoUsuario: 'EMPLEADO',
     rol: 'Soporte',
-    operaciones: ['ATENDER_TICKETS'],
+    operaciones: ['ATENDER_TICKETS', 'ESCALAR_TICKETS'],
   },
   admin: {
     registrado: true,
-    idUsuario: 4,
-    nombre: 'Marta Rojas',
-    correo: 'admin@chibchaweb.co',
+    idUsuario: 6,
+    nombre: 'Marta Rincón',
+    correo: 'mrincon@chibchaweb.co',
     tipoUsuario: 'EMPLEADO',
     rol: 'Administrador',
-    operaciones: ['MIGRAR_DATOS', 'GESTIONAR_CONTINGENCIA'],
+    operaciones: ['GESTIONAR_EMPLEADOS', 'GESTIONAR_DISTRIBUIDORES', 'CONSULTAR_REGISTROS'],
+  },
+  facturacion: {
+    registrado: true,
+    idUsuario: 11,
+    nombre: 'Rosa Facturación',
+    correo: 'facturacion@chibchaweb.co',
+    tipoUsuario: 'EMPLEADO',
+    rol: 'Facturación',
+    operaciones: ['CONSULTAR_PAGOS'],
+  },
+  comercial: {
+    registrado: true,
+    idUsuario: 12,
+    nombre: 'Camilo Comercial',
+    correo: 'comercial@chibchaweb.co',
+    tipoUsuario: 'EMPLEADO',
+    rol: 'Comercial',
+    operaciones: ['CONSULTAR_CLIENTES', 'CONSULTAR_REGISTROS'],
+  },
+  distribuidor: {
+    registrado: true,
+    idUsuario: 1,
+    nombre: 'Hostlatam S.A.S.',
+    correo: 'contacto@hostlatam.co',
+    tipoUsuario: 'DISTRIBUIDOR',
+    operaciones: [],
   },
   pendiente: {
     registrado: false,

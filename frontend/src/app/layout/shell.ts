@@ -20,8 +20,10 @@ export class Shell {
     etiquetaRol(this.sesion.sesion()?.tipoUsuario ?? '', this.sesion.rol()),
   );
   protected readonly items = computed<ItemMenu[]>(() =>
-    menuPara(this.sesion.sesion()?.tipoUsuario ?? '', this.sesion.rol()).filter(
-      (i) => !i.operacion || this.sesion.tieneOperacion(i.operacion),
+    menuPara(this.sesion.sesion()?.tipoUsuario ?? '').filter(
+      (i) =>
+        (!i.operacion || this.sesion.tieneOperacion(i.operacion)) &&
+        (!i.algunaOperacion || i.algunaOperacion.some((o) => this.sesion.tieneOperacion(o))),
     ),
   );
 

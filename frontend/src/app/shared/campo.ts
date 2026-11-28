@@ -138,7 +138,9 @@ export class Campo {
   /** Id del control (el `for` del label); no se llama `id` para no duplicar el atributo en el host. */
   readonly nombre = input.required<string>();
   readonly etiqueta = input.required<string>();
-  readonly tipo = input<'text' | 'password' | 'email' | 'tel' | 'select' | 'textarea'>('text');
+  readonly tipo = input<'text' | 'password' | 'email' | 'tel' | 'date' | 'select' | 'textarea'>(
+    'text',
+  );
   readonly opciones = input<OpcionCampo[]>([]);
   readonly opcionVacia = input<string>('');
   readonly ayuda = input<string>('');

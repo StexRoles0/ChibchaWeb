@@ -7,7 +7,6 @@ import logging
 from chibchaweb.dominio.errores import ContingenciaActivaError, ErrorDominio, ReglaNegocioError
 from chibchaweb.dominio.repositorios import (
     RepositorioComision,
-    RepositorioSolicitudDominio,
     RepositorioSuscripcion,
     RepositorioUsuario,
     UnidadDeTrabajo,
@@ -27,14 +26,12 @@ class ServicioContingencia:
         usuarios: RepositorioUsuario,
         suscripciones: RepositorioSuscripcion,
         comisiones: RepositorioComision,
-        solicitudes: RepositorioSolicitudDominio,
         unidad_trabajo: UnidadDeTrabajo,
     ):
         self._gestor = gestor
         self._usuarios = usuarios
         self._suscripciones = suscripciones
         self._comisiones = comisiones
-        self._solicitudes = solicitudes
         self._unidad_trabajo = unidad_trabajo  # P-22, D-27: sincronización todo o nada
 
     def consultar_respaldo_pendiente(self) -> list[ResumenDTO]:
@@ -101,7 +98,6 @@ class ServicioContingencia:
             "Usuario": self._usuarios,
             "Suscripcion": self._suscripciones,
             "Comision": self._comisiones,
-            "SolicitudDominio": self._solicitudes,
         }
         repositorio = repositorios.get(tipo_evento.partition(".")[0])
         if repositorio is None:

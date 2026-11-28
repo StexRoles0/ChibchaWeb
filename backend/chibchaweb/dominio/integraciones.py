@@ -70,23 +70,3 @@ class PasarelaPago(ABC):
     @abstractmethod
     def cobrar(self, medio: MedioPago, monto: Decimal) -> str:
         """Ejecuta el cargo y devuelve la referencia; cadena vacía si fue rechazado."""
-
-
-class RegistradorDominio(ABC):
-    """Envía solicitudes de dominio a un registrador externo."""
-
-    @abstractmethod
-    def enviar(self, documento: str) -> None:
-        """Envía el documento; lanza una excepción ante falla de red."""
-
-
-class FuenteLegada(ABC):
-    """Lee los registros del sistema legado.
-
-    Cada registro es una línea ``"<TIPO>|<campos CSV>"`` con TIPO en CLIENTE, HOSTING o PAGO
-    (formato anotado en pendientes-modelo.md, P-12).
-    """
-
-    @abstractmethod
-    def leer_registros(self) -> list[str]:
-        """Lee los registros crudos del sistema legado."""

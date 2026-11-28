@@ -14,9 +14,12 @@ import { fijarUsuarioSimulado, USUARIOS_SIMULADOS, UsuarioSimulado } from './ses
 import { ErrorSim, ManejadorSim } from './tipos';
 
 const EMPLEADOS: Record<string, UsuarioSimulado> = {
-  'gestion@chibchaweb.co': 'gestion',
-  'soporte@chibchaweb.co': 'soporte',
-  'admin@chibchaweb.co': 'admin',
+  'jforero@chibchaweb.co': 'gestion',
+  'pcardenas@chibchaweb.co': 'soporte',
+  'mrincon@chibchaweb.co': 'admin',
+  'facturacion@chibchaweb.co': 'facturacion',
+  'comercial@chibchaweb.co': 'comercial',
+  'contacto@hostlatam.co': 'distribuidor',
 };
 
 const noAutenticado = () =>

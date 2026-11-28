@@ -8,24 +8,18 @@ from __future__ import annotations
 
 import uuid
 from decimal import Decimal
-from pathlib import Path
 
-from chibchaweb.adaptadores.legado import leer_exportaciones
 from chibchaweb.dominio.cuentas import MedioPago
 from chibchaweb.dominio.errores import AutorizacionFallidaError
 from chibchaweb.dominio.integraciones import (
-    FuenteLegada,
     IdentidadExterna,
     PasarelaPago,
     ProveedorAutenticacion,
-    RegistradorDominio,
     ValidadorMedioPago,
 )
 
-DIRECTORIO_DATOS_LEGADOS = Path(__file__).resolve().parents[2] / "datos_legados"
 _TERMINACION_RECHAZADA_POR_VALIDADOR = "0002"
 _TERMINACION_RECHAZADA_POR_PASARELA = "0341"
-_MARCA_DOMINIO_RECHAZADO = "rechazo"
 
 
 def _numero(medio: MedioPago) -> str:
@@ -61,21 +55,3 @@ class PasarelaPagoSimulada(PasarelaPago):
         if _numero(medio).endswith(_TERMINACION_RECHAZADA_POR_PASARELA):
             return ""
         return f"REF-{uuid.uuid4().hex[:8]}"
-
-
-class RegistradorDominioSimulado(RegistradorDominio):
-    """Falla (falla de red simulada) con los documentos de dominios que contienen ``rechazo`` (D-06)."""
-
-    def enviar(self, documento: str) -> None:
-        if _MARCA_DOMINIO_RECHAZADO in documento:
-            raise ConnectionError("Falla de red simulada en el registrador")
-
-
-class FuenteLegadaSimulada(FuenteLegada):
-    """Lee ``backend/datos_legados/{clientes,hosting,pagos}.csv``, con filas válidas e inválidas (D-06)."""
-
-    def __init__(self, directorio: Path | str = DIRECTORIO_DATOS_LEGADOS):
-        self._directorio = Path(directorio)
-
-    def leer_registros(self) -> list[str]:
-        return leer_exportaciones(self._directorio)

@@ -77,6 +77,7 @@ class PerfilSerializer(_CamposCliente):
     """Cuerpo de ``PATCH /clientes/me``: parcial, solo el bloque de la pestaña activa."""
 
     nombre = _texto(required=False)
+    correo = _texto(required=False)  # RF-03: el cliente puede cambiar su correo
     telefono = _texto(required=False)
     linea_residencia = _texto(required=False)
     ciudad_residencia = _texto(required=False)
@@ -93,6 +94,18 @@ class PerfilSerializer(_CamposCliente):
     vencimiento = serializers.DateField(required=False)
     codigo_seguridad = _texto(required=False)
     franquicia = _texto(required=False)
+
+
+class ContratacionSerializer(serializers.Serializer):
+    """Cuerpo de ``POST /clientes/me/suscripciones``: ``{ sitio, plataforma, idPaquete, idPlan }`` (RF-07).
+
+    El sitio y la plataforma admiten vacío para que el dominio responda 422 VALIDACION en su campo.
+    """
+
+    sitio = _texto(default="")
+    plataforma = _texto(default="")
+    id_paquete = serializers.IntegerField()
+    id_plan = serializers.IntegerField()
 
 
 class CategoriaSerializer(serializers.Serializer):
@@ -162,17 +175,35 @@ class EnrutamientoSerializer(serializers.Serializer):
     observacion = serializers.CharField(required=False, allow_blank=True, default="", max_length=4100)
 
 
+class NivelBandejaSerializer(serializers.Serializer):
+    """``?nivel=`` de la bandeja por nivel (RF-13). Un valor ausente o inválido lo rechaza el dominio (422)."""
+
+    nivel = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class MesSerializer(serializers.Serializer):
+    """``?mes=AAAA-MM`` de ``GET /comisiones``; sin mes, todas. El formato lo valida el dominio (422)."""
+
+    mes = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class CalculoComisionesSerializer(serializers.Serializer):
+    """Cuerpo de ``POST /comisiones/calculo``: ``{ mes: "AAAA-MM" }`` (RF-09)."""
+
+    mes = serializers.CharField(required=False, allow_blank=True, default="")
+
+
+class ChequeSerializer(serializers.Serializer):
+    """Cuerpo de ``POST /comisiones/{id}/cheque``: ``{ numero, fechaEmision }`` (RF-10). El dominio valida ambos."""
+
+    numero = serializers.CharField(required=False, allow_blank=True, default="", max_length=300)
+    fecha_emision = serializers.DateField(required=False, allow_null=True, default=None)
+
+
 class FechaSerializer(serializers.Serializer):
     """``?fecha=AAAA-MM-DD`` de la bandeja diaria; sin fecha, hoy."""
 
     fecha = serializers.DateField(required=False)
-
-
-class SolicitudDominioSerializer(serializers.Serializer):
-    """Cuerpo de ``POST /dominios/solicitudes``: ``{ nombre, extension }`` (extensión con punto)."""
-
-    nombre = _texto()
-    extension = _texto()
 
 
 class AlgoritmoSerializer(serializers.Serializer):

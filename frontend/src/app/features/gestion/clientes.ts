@@ -44,7 +44,7 @@ const PLATAFORMAS: Record<string, string> = { UNIX: 'Unix', WINDOWS: 'Windows' }
   template: `
     <section class="pagina">
       <div>
-        <p class="migas"><a routerLink="/gestion">Inicio</a> / Clientes</p>
+        <p class="migas"><a routerLink="/">Inicio</a> / Clientes</p>
         <h1>Clientes</h1>
       </div>
 

@@ -1,5 +1,5 @@
 import { Routes } from '@angular/router';
-import { operacion } from '../../core/guardas';
+import { algunaOperacion, operacion } from '../../core/guardas';
 
 const EMP = { canActivate: [operacion('GESTIONAR_EMPLEADOS')] };
 const DIS = { canActivate: [operacion('GESTIONAR_DISTRIBUIDORES')] };
@@ -28,6 +28,11 @@ export const GESTION_ROUTES: Routes = [
   { path: 'distribuidores/nuevo', ...DIS, data: distribuidor, loadComponent: formulario },
   { path: 'distribuidores/:id/editar', ...DIS, data: distribuidor, loadComponent: formulario },
   { path: 'distribuidores/:id', ...DIS, data: distribuidor, loadComponent: detalle },
+  {
+    path: 'comisiones',
+    canActivate: [algunaOperacion('CALCULAR_COMISIONES', 'REGISTRAR_CHEQUES')],
+    loadComponent: () => import('./comisiones').then((m) => m.Comisiones),
+  },
   {
     path: 'clientes',
     ...CON,

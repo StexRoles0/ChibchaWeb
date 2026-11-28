@@ -18,8 +18,6 @@ from chibchaweb.dominio.respaldo import (
 from chibchaweb.persistencia.mapeadores import (
     MapeadorCatalogo,
     MapeadorComision,
-    MapeadorMigracion,
-    MapeadorSolicitudDominio,
     MapeadorSuscripcion,
     MapeadorTicket,
     MapeadorUsuario,
@@ -66,27 +64,8 @@ def comisiones(gestor):
 
 
 @pytest.fixture
-def solicitudes(gestor):
-    return MapeadorSolicitudDominio(gestor)
-
-
-@pytest.fixture
 def tickets(gestor):
     return MapeadorTicket(gestor)
-
-
-@pytest.fixture
-def migraciones():
-    from chibchaweb.dominio.migracion import CreadorClienteLegado, CreadorHostingLegado, CreadorPagoLegado
-
-    catalogo = MapeadorCatalogo()
-    return MapeadorMigracion(
-        [
-            CreadorClienteLegado(catalogo.listar_franquicias()),
-            CreadorHostingLegado(catalogo.listar_paquetes(), catalogo.listar_planes()),
-            CreadorPagoLegado(),
-        ]
-    )
 
 
 # --- fábricas de objetos del dominio -----------------------------------------------------------
@@ -118,7 +97,7 @@ def distribuidor(usuarios):
 
 @pytest.fixture
 def empleado_soporte(usuarios):
-    return next(e for e in usuarios.buscar_empleados("soporte@"))
+    return next(e for e in usuarios.buscar_empleados("pcardenas@"))  # Paola Cárdenas, Soporte (semilla)
 
 
 @pytest.fixture
@@ -134,7 +113,7 @@ def nueva_suscripcion(catalogo):
     def crear(titular, sitio="tiendalaura", paquete=2, plan=3, inicio=date(2026, 11, 16)):
         s = Suscripcion(
             titular,
-            SitioWeb(f"{sitio}.chibchaweb.com", Plataforma.UNIX),
+            SitioWeb(f"{sitio}.chibchaweb.co", Plataforma.UNIX),
             catalogo.buscar_paquete(paquete),
             catalogo.buscar_plan(plan),
             inicio,

@@ -72,7 +72,7 @@ def nueva_suscripcion(catalogo):
 
 @pytest.fixture
 def nuevo_empleado(catalogo):
-    def crear(rol_id=2, correo="soporte@chibchaweb.co", id=None):
+    def crear(rol_id=3, correo="soporte@chibchaweb.co", id=None):
         return Empleado("Sergio Soporte", correo, "3002223344", "E-1002", catalogo.buscar_rol(rol_id), id=id)
 
     return crear
@@ -80,7 +80,7 @@ def nuevo_empleado(catalogo):
 
 @pytest.fixture
 def empleado_soporte(nuevo_empleado):
-    return nuevo_empleado(rol_id=2, id=20)
+    return nuevo_empleado(rol_id=3, id=20)
 
 
 @pytest.fixture

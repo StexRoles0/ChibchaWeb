@@ -1,12 +1,43 @@
-"""Comprueba que la BD de prueba se crea con el esquema y la semilla."""
+"""Comprueba que la BD de prueba se crea con los scripts de ``database/`` (esquema, datos, procedimientos y roles)."""
 
 import pytest
+from django.db import connection
+
+
+def _uno(sql, params=None):
+    with connection.cursor() as cursor:
+        cursor.execute(sql, params)
+        return cursor.fetchone()[0]
 
 
 @pytest.mark.django_db
 def test_esquema_y_semilla_aplicados():
-    from django.db import connection
+    assert _uno("SELECT count(*) FROM rol_operacion") == 11
+    assert _uno("SELECT count(*) FROM usuario") == 19
+    assert (
+        _uno("SELECT string_agg(nombre, ',' ORDER BY id) FROM rol")
+        == "Administrador,Gestión,Soporte,Facturación,Comercial"
+    )
 
-    with connection.cursor() as cursor:
-        cursor.execute("SELECT count(*) FROM rol_operacion")
-        assert cursor.fetchone()[0] > 0
+
+@pytest.mark.django_db
+def test_no_existen_las_tablas_de_dominios_ni_migracion():
+    for tabla in ("solicitud_dominio", "proceso_migracion", "entrada_log"):
+        assert _uno("SELECT to_regclass(%s)", [tabla]) is None
+
+
+@pytest.mark.django_db
+def test_procedimientos_triggers_y_roles_creados():
+    procedimientos = _uno("SELECT count(*) FROM pg_proc WHERE proname LIKE 'pr\\_%'")
+    assert procedimientos == 4
+    assert _uno("SELECT count(*) FROM pg_trigger WHERE tgname LIKE 'trg\\_%'") == 4
+    assert _uno("SELECT count(*) FROM pg_roles WHERE rolname LIKE 'rol\\_%'") == 5
+
+
+@pytest.mark.django_db
+def test_la_semilla_de_tarjetas_se_descifra_con_la_clave_por_defecto(settings):
+    from chibchaweb.persistencia.mapeadores._cargador import descifrar_numeros_pgp
+
+    numeros = descifrar_numeros_pgp(list(range(1, 9)))
+    assert len(numeros) == 8
+    assert all(n.isdigit() and 13 <= len(n) <= 19 for n in numeros.values())

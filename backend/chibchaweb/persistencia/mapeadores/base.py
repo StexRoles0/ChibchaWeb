@@ -10,7 +10,15 @@ from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any, Generic, TypeVar
 
-from django.db import DataError, IntegrityError, InterfaceError, OperationalError, connection, transaction
+from django.db import (
+    DatabaseError,
+    DataError,
+    IntegrityError,
+    InterfaceError,
+    OperationalError,
+    connection,
+    transaction,
+)
 
 from chibchaweb.dominio.errores import (
     ContingenciaActivaError,
@@ -129,6 +137,54 @@ def con_contingencia[R](
         ) from exc
     registrar_escritura()
     return resultado
+
+
+_SQLSTATE_REGLA_BD = "P0001"  # RAISE EXCEPTION de los procedimientos y triggers de database/03_*.sql
+
+
+def mensaje_de_regla_bd(exc: BaseException) -> str | None:
+    """Mensaje primario de un ``RAISE EXCEPTION`` (SQLSTATE P0001) de PostgreSQL; ``None`` si el error es otro."""
+    causa = exc.__cause__
+    if getattr(causa, "sqlstate", None) != _SQLSTATE_REGLA_BD:
+        return None
+    return getattr(getattr(causa, "diag", None), "message_primary", None) or str(causa)
+
+
+def traducir_regla_bd[R](accion: Callable[[], R]) -> R:
+    """Convierte el ``RAISE EXCEPTION`` de un procedimiento o trigger en ``ReglaNegocioError(mensaje de la BD)``.
+
+    Cualquier otro error (también una BD caída) se propaga tal cual: ``con_contingencia`` decide si respalda.
+    """
+    try:
+        return accion()
+    except (OperationalError, InterfaceError):
+        raise
+    except DatabaseError as exc:
+        mensaje = mensaje_de_regla_bd(exc)
+        if mensaje is None:
+            raise
+        raise ReglaNegocioError(mensaje) from exc
+
+
+def llamar_procedimiento(sentencia: str, parametros: list[Any]) -> tuple[Any, ...] | None:
+    """Ejecuta un ``CALL`` en su propia transacción (savepoint si ya hay una abierta) y devuelve la fila de
+    resultado (procedimientos con ``INOUT``), si la hay.
+
+    Los errores de regla de la BD son ``ReglaNegocioError``. Una BD caída es ``ContingenciaActivaError`` sin respaldo:
+    los procedimientos escriben varias tablas y el evento no se podría reaplicar con las reglas de la BD.
+    """
+
+    def llamar() -> tuple[Any, ...] | None:
+        with transaction.atomic(), connection.cursor() as cursor:
+            cursor.execute(sentencia, parametros)
+            return cursor.fetchone() if cursor.description else None
+
+    try:
+        return traducir_regla_bd(llamar)
+    except (OperationalError, InterfaceError) as exc:
+        raise ContingenciaActivaError(
+            "La base de datos no está disponible; la operación no se aplicó. Intente de nuevo más tarde"
+        ) from exc
 
 
 def traducir_unico[R](accion: Callable[[], R]) -> R:

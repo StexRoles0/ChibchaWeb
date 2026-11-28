@@ -22,6 +22,13 @@ export const esCliente: CanActivateFn = () => {
   return router.parseUrl(sesion.autenticada() ? '/no-autorizado' : sesion.rutaInicio());
 };
 
+export const esDistribuidor: CanActivateFn = () => {
+  const sesion = inject(SesionStore);
+  const router = inject(Router);
+  if (sesion.esDistribuidor()) return true;
+  return router.parseUrl(sesion.autenticada() ? '/no-autorizado' : sesion.rutaInicio());
+};
+
 export const identidadPendiente: CanActivateFn = () => {
   const sesion = inject(SesionStore);
   const router = inject(Router);
@@ -34,6 +41,16 @@ export const operacion = (nombre: string): CanActivateFn => {
     const sesion = inject(SesionStore);
     const router = inject(Router);
     if (sesion.autenticada() && sesion.tieneOperacion(nombre)) return true;
+    return router.parseUrl(sesion.autenticada() ? '/no-autorizado' : sesion.rutaInicio());
+  };
+};
+
+/** Exige al menos una de las operaciones indicadas. */
+export const algunaOperacion = (...nombres: string[]): CanActivateFn => {
+  return () => {
+    const sesion = inject(SesionStore);
+    const router = inject(Router);
+    if (sesion.autenticada() && nombres.some((n) => sesion.tieneOperacion(n))) return true;
     return router.parseUrl(sesion.autenticada() ? '/no-autorizado' : sesion.rutaInicio());
   };
 };

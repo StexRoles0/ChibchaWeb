@@ -8,7 +8,7 @@ from chibchaweb.servicio.dto import EmpleadoDTO
 
 
 def datos(**cambios) -> EmpleadoDTO:
-    base = dict(nombre="Elena Ruiz", documento="E-2001", correo="Elena@Chibchaweb.co", telefono="3005551122", id_rol=2)
+    base = dict(nombre="Elena Ruiz", documento="E-2001", correo="Elena@Chibchaweb.co", telefono="3005551122", id_rol=3)
     base.update(cambios)
     return EmpleadoDTO(**base)
 
@@ -60,7 +60,7 @@ def test_crear_empleado_con_documento_repetido_es_duplicado(empleados, empleado_
 # --- EMP-03 --------------------------------------------------------------------------------------
 def test_modificar_empleado_flujo_principal(empleados, usuarios, empleado_soporte):
     empleados.modificar_empleado(
-        empleado_soporte.id, datos(nombre="Sergio S.", documento="E-1009", correo="nuevo@chibchaweb.co", id_rol=1)
+        empleado_soporte.id, datos(nombre="Sergio S.", documento="E-1009", correo="nuevo@chibchaweb.co", id_rol=2)
     )
     e = usuarios.buscar_por_id(empleado_soporte.id)
     assert (e.nombre, e.documento, e.correo, e.rol.nombre) == ("Sergio S.", "E-1009", "nuevo@chibchaweb.co", "Gestión")

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from chibchaweb.dominio.cuentas import Cliente, Direccion, Empleado, TarjetaCredito, Usuario
+from chibchaweb.dominio.cuentas import Cliente, Direccion, Distribuidor, Empleado, TarjetaCredito, Usuario
 from chibchaweb.dominio.errores import (
     NoEncontradoError,
     UsuarioInactivoError,
@@ -19,7 +19,7 @@ from chibchaweb.servicio.dto import (
     ResumenDTO,
 )
 
-SUFIJO_SUBDOMINIO = ".chibchaweb.com"  # P-15
+SUFIJO_SUBDOMINIO = ".chibchaweb.co"  # el subdominio completo es <sitio>.chibchaweb.co
 _PAIS = "Colombia"  # D-11
 _CAMPO_DTO = {"residencia": "lineaResidencia", "facturacion": "lineaFacturacion"}
 
@@ -101,12 +101,18 @@ def _buscar_plan(catalogo: RepositorioCatalogo, id: int | None):
 
 def _resultado_de(usuario: Usuario) -> ResultadoAccesoDTO:
     empleado = usuario if isinstance(usuario, Empleado) else None
+    if empleado is not None:
+        tipo = "EMPLEADO"
+    elif isinstance(usuario, Distribuidor):
+        tipo = "DISTRIBUIDOR"  # RF-11: sin rol ni operaciones
+    else:
+        tipo = "CLIENTE"
     return ResultadoAccesoDTO(
         registrado=True,
         id_usuario=usuario.id,
         nombre=usuario.nombre,
         correo=usuario.correo,
-        tipo_usuario="EMPLEADO" if empleado else "CLIENTE",
+        tipo_usuario=tipo,
         rol=empleado.rol.nombre if empleado else None,
         operaciones=tuple(empleado.rol.operaciones) if empleado else (),
     )

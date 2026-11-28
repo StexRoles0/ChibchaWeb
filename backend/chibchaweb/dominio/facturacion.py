@@ -1,22 +1,42 @@
-"""Facturación y comisiones (DC-MDO-01): pagos, comisiones, cheques y categorías de distribuidor."""
+"""Facturación y comisiones (DC-MDO-01): pagos, comisiones y cheques.
+
+La categoría y el porcentaje de cada comisión los asigna el trigger RN-11 de la BD; el dominio no los calcula."""
 
 from __future__ import annotations
 
 import enum
 import re
-from abc import ABC, abstractmethod
 from datetime import date, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from chibchaweb.dominio._comun import a_decimal, ahora, misma_entidad, propiedad_id, redondear, texto_obligatorio
-from chibchaweb.dominio.errores import ReglaNegocioError, ValidacionError
+from chibchaweb.dominio.errores import EstadoInvalidoError, ReglaNegocioError, ValidacionError
 
 if TYPE_CHECKING:
     from chibchaweb.dominio.cuentas import Distribuidor
     from chibchaweb.dominio.hospedaje import Suscripcion
 
-_PATRON_NUMERO_CHEQUE = re.compile(r"^CHQ-[0-9]{4}-[0-9]{6,}$")  # RN-21
+_PATRON_MES = re.compile(r"^([0-9]{4})-(0[1-9]|1[0-2])$")
+
+
+def mes_a_fecha(mes: str | None) -> date:
+    """``"2026-10"`` -> ``date(2026, 10, 1)``, el día 1 que espera ``pr_calcular_comisiones`` (RF-09, RN-09).
+
+    Lanza ``ValidacionError`` en el campo ``mes`` si el formato no es ``AAAA-MM``.
+    """
+    coincidencia = _PATRON_MES.match((mes or "").strip())
+    if coincidencia is None:
+        raise ValidacionError("mes", "El mes debe tener el formato AAAA-MM, por ejemplo 2026-10")
+    return date(int(coincidencia.group(1)), int(coincidencia.group(2)), 1)
+
+
+class ResultadoRenovacion(enum.Enum):
+    """Resultado que devuelve ``pr_registrar_renovacion`` (RF-08)."""
+
+    EXITOSO = "EXITOSO"
+    FALLIDO = "FALLIDO"
+    TARJETA_VENCIDA = "TARJETA_VENCIDA"
 
 
 class EstadoPago(enum.Enum):
@@ -108,10 +128,7 @@ class Cheque:
 
     def __init__(self, numero: str, beneficiario: str, monto: Decimal, fecha_emision: date, id: int | None = None):
         self._id = id
-        numero = texto_obligatorio(numero, "numero", 30)
-        if not _PATRON_NUMERO_CHEQUE.match(numero):
-            raise ValidacionError("numero", "El número de cheque debe tener la forma CHQ-<año>-<id de 6 dígitos>")
-        self._numero = numero
+        self._numero = texto_obligatorio(numero, "numero", 30)  # RF-10: lo escribe quien registra el cheque
         self._beneficiario = texto_obligatorio(beneficiario, "beneficiario", 120)
         self._monto = redondear(a_decimal(monto, "monto"))
         if self._monto <= 0:
@@ -168,6 +185,7 @@ class Comision:
         id: int | None = None,
         pagos_base: list[Pago] | None = None,
         cheque: Cheque | None = None,
+        base: Decimal | None = None,
     ):
         if not isinstance(fecha_inicio, date) or not isinstance(fecha_fin, date):
             raise ValidacionError("fechaInicio", "El periodo de la comisión es obligatorio")
@@ -188,6 +206,20 @@ class Comision:
         self._beneficiario = beneficiario
         self._pagos_base: list[Pago] = list(pagos_base or [])
         self._cheque = cheque
+        # Base ya sumada por la BD cuando la comisión se carga sin sus pagos (listados de RF-09, RF-10 y RF-11).
+        self._base = a_decimal(base, "base") if base is not None else None
+
+    @property
+    def mes(self) -> str:
+        """Mes liquidado, ``AAAA-MM``."""
+        return self._fecha_inicio.strftime("%Y-%m")
+
+    @property
+    def base(self) -> Decimal:
+        """Suma de los pagos base (``pago.monto`` con este ``id_comision``)."""
+        if self._pagos_base:
+            return sum((p.monto for p in self._pagos_base), Decimal("0"))
+        return self._base if self._base is not None else Decimal("0")
 
     @property
     def fecha_inicio(self) -> date:
@@ -234,14 +266,30 @@ class Comision:
         self._pagos_base.append(pago)
 
     def calcular_monto(self) -> Decimal:
-        """RN-20: Σ pagosBase × porcentaje, redondeado HALF_UP."""
-        return redondear(sum((p.monto for p in self._pagos_base), Decimal("0")) * self._porcentaje)
+        """RF-09: ``round(base × porcentaje, 2)`` con HALF_UP, igual que el procedimiento de la BD."""
+        return redondear(self.base * self._porcentaje)
+
+    def emitir_cheque(self, numero: str, fecha_emision: date | None) -> Cheque:
+        """RF-10: cheque manual a nombre del distribuidor por el monto de la comisión.
+
+        - Si la comisión ya tiene cheque: ``EstadoInvalidoError`` (409).
+        - Número vacío o de más de 30 caracteres, o fecha ausente o anterior al fin del periodo: ``ValidacionError``.
+        """
+        if self.tiene_cheque():
+            raise EstadoInvalidoError("La comisión ya tiene un cheque emitido")
+        if not isinstance(fecha_emision, date):
+            raise ValidacionError("fechaEmision", "La fecha de emisión es obligatoria")
+        if fecha_emision < self._fecha_fin:
+            raise ValidacionError("fechaEmision", "La fecha de emisión no puede ser anterior al fin del periodo")
+        cheque = Cheque(numero, self._beneficiario.nombre, self.calcular_monto(), fecha_emision)
+        self.asociar_cheque(cheque)
+        return cheque
 
     def asociar_cheque(self, cheque: Cheque) -> None:
-        """RN-21: falla si la comisión ya tiene cheque o si el monto no coincide."""
+        """Falla si la comisión ya tiene cheque o si el monto no coincide con el de la comisión."""
         if self.tiene_cheque():
-            raise ReglaNegocioError("La comisión ya tiene un cheque emitido")
-        if not self._pagos_base:
+            raise EstadoInvalidoError("La comisión ya tiene un cheque emitido")
+        if self.base <= 0:
             raise ReglaNegocioError("La comisión no tiene pagos base")
         if cheque.monto != self.calcular_monto():
             raise ReglaNegocioError("El monto del cheque no coincide con el de la comisión")
@@ -252,79 +300,6 @@ class Comision:
 
     def __repr__(self) -> str:
         return f"Comision(id={self._id!r}, categoria={self._nombre_categoria!r}, pagos={len(self._pagos_base)})"
-
-
-class CategoriaDistribuidor(ABC):
-    """Estrategia que determina la categoría del distribuidor y su porcentaje (Strategy)."""
-
-    @abstractmethod
-    def nombre(self) -> str:
-        """Nombre de la categoría."""
-
-    @abstractmethod
-    def porcentaje(self) -> Decimal:
-        """Porcentaje de comisión."""
-
-    @abstractmethod
-    def aplica_a(self, cantidad_referidos: int) -> bool:
-        """Indica si la categoría corresponde a la cantidad de referidos."""
-
-
-def _exigir_cantidad(cantidad_referidos: int) -> None:
-    if not isinstance(cantidad_referidos, int) or cantidad_referidos < 0:
-        raise ValidacionError("cantidadReferidos", "La cantidad de referidos debe ser un entero ≥ 0")
-
-
-class CategoriaBasica(CategoriaDistribuidor):
-    """Básica: hasta 100 referidos, 10 % (RN-19)."""
-
-    def __init__(self):
-        self._porcentaje_comision = Decimal("0.10")
-        self._limite_superior = 100
-
-    @property
-    def porcentaje_comision(self) -> Decimal:
-        return self._porcentaje_comision
-
-    @property
-    def limite_superior(self) -> int:
-        return self._limite_superior
-
-    def nombre(self) -> str:
-        return "Básico"
-
-    def porcentaje(self) -> Decimal:
-        return self._porcentaje_comision
-
-    def aplica_a(self, cantidad_referidos: int) -> bool:
-        _exigir_cantidad(cantidad_referidos)
-        return cantidad_referidos <= self._limite_superior
-
-
-class CategoriaPremium(CategoriaDistribuidor):
-    """Premium: 101 o más referidos, 15 % (RN-19)."""
-
-    def __init__(self):
-        self._porcentaje_comision = Decimal("0.15")
-        self._limite_inferior = 101
-
-    @property
-    def porcentaje_comision(self) -> Decimal:
-        return self._porcentaje_comision
-
-    @property
-    def limite_inferior(self) -> int:
-        return self._limite_inferior
-
-    def nombre(self) -> str:
-        return "Premium"
-
-    def porcentaje(self) -> Decimal:
-        return self._porcentaje_comision
-
-    def aplica_a(self, cantidad_referidos: int) -> bool:
-        _exigir_cantidad(cantidad_referidos)
-        return cantidad_referidos >= self._limite_inferior
 
 
 # --------------------------------------------------------------------------------------------------

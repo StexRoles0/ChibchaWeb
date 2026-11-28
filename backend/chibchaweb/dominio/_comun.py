@@ -16,7 +16,8 @@ from chibchaweb.dominio.errores import ValidacionError
 ZONA = ZoneInfo("America/Bogota")
 CENTAVOS = Decimal("0.01")
 PATRON_CORREO = re.compile(r"^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$")
-PATRON_TELEFONO = re.compile(r"^[0-9 ]{0,20}$")
+# Dígitos y espacios, con un "+" inicial opcional (indicativo internacional, como en la semilla): máx. 20 caracteres
+PATRON_TELEFONO = re.compile(r"^(?=.{0,20}$)\+?[0-9 ]*$")
 
 
 def ahora() -> datetime:

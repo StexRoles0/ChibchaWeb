@@ -6,7 +6,6 @@ from chibchaweb.dominio.cuentas import Cliente, Distribuidor, Empleado, TarjetaC
 from chibchaweb.dominio.errores import (
     NoEncontradoError,
 )
-from chibchaweb.dominio.facturacion import CategoriaBasica, CategoriaPremium
 from chibchaweb.dominio.repositorios import (
     RepositorioTicket,
     RepositorioUsuario,
@@ -24,8 +23,6 @@ from chibchaweb.servicio.servicios._comun import (
     _resumen_ticket,
     _suscripcion_principal,
 )
-
-_CATEGORIAS = (CategoriaBasica(), CategoriaPremium())  # estrategias RN-19, para mostrar la categoría
 
 
 class ServicioConsultas:
@@ -131,7 +128,6 @@ class ServicioConsultas:
             ("correo", d.correo),
             ("telefono", d.telefono),
             ("codigo", d.codigo),
-            ("categoria", d.determinar_categoria(list(_CATEGORIAS)).nombre()),
             ("referidos", d.cantidad_referidos()),
             ("activo", d.activo),
         ]

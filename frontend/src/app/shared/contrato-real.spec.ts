@@ -2,7 +2,6 @@ import { TestBed } from '@angular/core/testing';
 import { ContingenciaStore } from '../core/contingencia.store';
 import { CATEGORIAS_TICKET, etiquetaCategoria } from './categoria-ticket';
 import { campoDelError } from './errores-formulario';
-import { etiquetaEvento } from './evento-respaldo';
 
 describe('formas del backend real', () => {
   it('traduce el literal de la categoría de ticket a su etiqueta', () => {
@@ -16,14 +15,6 @@ describe('formas del backend real', () => {
     expect(etiquetaCategoria('BASE_DATOS')).toBe('Base de datos');
     expect(etiquetaCategoria('RENDIMIENTO')).toBe('Rendimiento');
     expect(etiquetaCategoria('NUEVA_CATEGORIA')).toBe('Nueva categoria');
-  });
-
-  it('traduce los tipos técnicos de los eventos respaldados', () => {
-    expect(etiquetaEvento('Suscripcion.registrar_pago')).toBe('Suscripción · registro de pago');
-    expect(etiquetaEvento('Comision.registrar_cheque')).toBe('Comisión · registro de cheque');
-    expect(etiquetaEvento('SolicitudDominio.insertar')).toBe('Solicitud de dominio · creación');
-    expect(etiquetaEvento('Usuario.actualizar')).toBe('Usuario · modificación');
-    expect(etiquetaEvento('(formato inválido)')).toBe('(formato inválido)');
   });
 
   it('el campo `subdominio` del backend es el campo `sitio` del formulario', () => {

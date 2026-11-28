@@ -1,7 +1,8 @@
 """Dobles de prueba en memoria: un Repositorio*EnMemoria por interfaz, UnidadDeTrabajo falsa y
-adaptadores falsos de las 5 interfaces de integración (comportamiento de D-06).
+adaptadores falsos de las 3 interfaces de integración (comportamiento de D-06).
 
-Los usan las pruebas del dominio y, en las fases siguientes, las del servicio.
+Los repositorios que en producción llaman procedimientos de la BD (``CALL pr_*``) solo registran las llamadas:
+las reglas de esos procedimientos se prueban contra PostgreSQL.
 """
 
 from __future__ import annotations
@@ -11,24 +12,18 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from chibchaweb.dominio.cuentas import Cliente, Distribuidor, Empleado, Franquicia, MedioPago, Rol, Usuario
-from chibchaweb.dominio.dominios_web import SolicitudDominio
-from chibchaweb.dominio.errores import AutorizacionFallidaError, ErrorDominio, NoEncontradoError
-from chibchaweb.dominio.facturacion import Comision, Pago
+from chibchaweb.dominio.errores import AutorizacionFallidaError, ErrorDominio, NoEncontradoError, ReglaNegocioError
+from chibchaweb.dominio.facturacion import Comision, Pago, ResultadoRenovacion
 from chibchaweb.dominio.hospedaje import PaqueteHosting, PlanPago, SitioWeb, Suscripcion
 from chibchaweb.dominio.integraciones import (
-    FuenteLegada,
     IdentidadExterna,
     PasarelaPago,
     ProveedorAutenticacion,
-    RegistradorDominio,
     ValidadorMedioPago,
 )
-from chibchaweb.dominio.migracion import ProcesoMigracion
 from chibchaweb.dominio.repositorios import (
     RepositorioCatalogo,
     RepositorioComision,
-    RepositorioMigracion,
-    RepositorioSolicitudDominio,
     RepositorioSuscripcion,
     RepositorioTicket,
     RepositorioUsuario,
@@ -37,7 +32,7 @@ from chibchaweb.dominio.repositorios import (
 from chibchaweb.dominio.soporte import NivelServicio, Ticket
 
 # --------------------------------------------------------------------------------------------------
-# Catálogo estándar (igual a docs/schema.sql y seed_dev.sql)
+# Catálogo estándar (igual a database/02_datos.sql)
 # --------------------------------------------------------------------------------------------------
 
 
@@ -75,12 +70,13 @@ def niveles_estandar() -> list[NivelServicio]:
 
 
 def roles_estandar() -> list[Rol]:
+    """Los 5 roles de ``database/02_datos.sql`` con sus operaciones, en el mismo orden (id 1 a 5)."""
     return [
-        Rol(
-            "Gestión", 1, ["GESTIONAR_EMPLEADOS", "GESTIONAR_DISTRIBUIDORES", "CONSULTAR_REGISTROS", "REGISTRAR_TICKET"]
-        ),
-        Rol("Soporte", 2, ["ATENDER_TICKETS", "REGISTRAR_TICKET"]),
-        Rol("Administrador", 3, ["MIGRAR_DATOS", "GESTIONAR_CONTINGENCIA", "REGISTRAR_TICKET"]),
+        Rol("Administrador", 1, ["GESTIONAR_EMPLEADOS", "GESTIONAR_DISTRIBUIDORES", "CONSULTAR_REGISTROS"]),
+        Rol("Gestión", 2, ["CALCULAR_COMISIONES", "REGISTRAR_CHEQUES", "CONSULTAR_REGISTROS"]),
+        Rol("Soporte", 3, ["ATENDER_TICKETS", "ESCALAR_TICKETS"]),
+        Rol("Facturación", 4, ["CONSULTAR_PAGOS"]),
+        Rol("Comercial", 5, ["CONSULTAR_CLIENTES", "CONSULTAR_REGISTROS"]),
     ]
 
 
@@ -193,6 +189,12 @@ class RepositorioSuscripcionEnMemoria(_AlmacenEnMemoria, RepositorioSuscripcion)
     def __init__(self):
         super().__init__()
         self.pagos: dict[int, Pago] = {}
+        # (id_cliente, subdominio, plataforma, id_paquete, id_plan, referencia) de cada ``contratar_hosting``
+        self.contrataciones: list[tuple] = []
+        # (id_suscripcion, referencia, fecha) de cada ``registrar_renovacion``
+        self.renovaciones: list[tuple] = []
+        self.resultados_renovacion: dict[int, ResultadoRenovacion] = {}  # por id; por omisión, EXITOSO
+        self.renovaciones_con_error: set[int] = set()
 
     def insertar(self, objeto: Suscripcion) -> int:
         if objeto.sitio.id is None:
@@ -235,6 +237,23 @@ class RepositorioSuscripcionEnMemoria(_AlmacenEnMemoria, RepositorioSuscripcion)
                 return suscripcion.sitio
         raise NoEncontradoError(f"No existe el sitio {id}")
 
+    def contratar_hosting(
+        self, id_cliente: int, subdominio: str, plataforma: str, id_paquete: int, id_plan: int, referencia: str | None
+    ) -> None:
+        self._quizas_fallar()
+        if referencia is None:  # igual que pr_contratar_hosting
+            raise ReglaNegocioError("La franquicia rechazó el cobro: no se crea la suscripción")
+        self.contrataciones.append((id_cliente, subdominio, plataforma, id_paquete, id_plan, referencia))
+
+    def registrar_renovacion(self, id_suscripcion: int, referencia: str | None, fecha: date) -> ResultadoRenovacion:
+        self._quizas_fallar()
+        if id_suscripcion in self.renovaciones_con_error:
+            raise ReglaNegocioError(f"La suscripción {id_suscripcion} no se puede renovar")
+        self.renovaciones.append((id_suscripcion, referencia, fecha))
+        if id_suscripcion in self.resultados_renovacion:
+            return self.resultados_renovacion[id_suscripcion]
+        return ResultadoRenovacion.EXITOSO if referencia else ResultadoRenovacion.FALLIDO
+
     def restaurar(self, contenido: str) -> None:
         self._restaurar(contenido)
 
@@ -243,6 +262,8 @@ class RepositorioComisionEnMemoria(_AlmacenEnMemoria, RepositorioComision):
     def __init__(self):
         super().__init__()
         self.cheques_registrados: list[int] = []
+        self.meses_calculados: list[date] = []  # cada ``calcular_mes``; un mes repetido falla como en la BD
+        self.liquidadas_por_mes = 0  # lo que devuelve ``calcular_mes``
 
     def insertar(self, objeto: Comision) -> int:
         return self._guardar_nuevo(objeto)
@@ -262,31 +283,31 @@ class RepositorioComisionEnMemoria(_AlmacenEnMemoria, RepositorioComision):
             comision.cheque.id = len(self.cheques_registrados) + 1
         self.cheques_registrados.append(comision.id)
 
-    def restaurar(self, contenido: str) -> None:
-        self._restaurar(contenido)
+    def calcular_mes(self, mes: date) -> int:
+        self._quizas_fallar()
+        if mes in self.meses_calculados:
+            raise ReglaNegocioError(f"Las comisiones de {mes:%Y-%m} ya fueron calculadas")
+        self.meses_calculados.append(mes)
+        return self.liquidadas_por_mes
 
+    def listar_por_mes(self, mes: date | None) -> list[Comision]:
+        comisiones = [c for c in self.objetos.values() if mes is None or c.fecha_inicio == mes]
+        return sorted(comisiones, key=lambda c: (-c.fecha_inicio.toordinal(), c.beneficiario.nombre))
 
-class RepositorioSolicitudDominioEnMemoria(_AlmacenEnMemoria, RepositorioSolicitudDominio):
-    def insertar(self, objeto: SolicitudDominio) -> int:
-        return self._guardar_nuevo(objeto)
-
-    def actualizar(self, objeto: SolicitudDominio) -> None:
-        self._guardar(objeto)
-
-    def buscar_por_id(self, id: int) -> SolicitudDominio:
-        return self._buscar(id)
-
-    def buscar_por_filtro(self, filtro: str) -> list[SolicitudDominio]:
-        return [s for s in self.objetos.values() if self._coincide(filtro, s.nombre_completo(), s.estado.value)]
-
-    def buscar_por_solicitante(self, id_cliente: int) -> list[SolicitudDominio]:
-        return [s for s in self.objetos.values() if s.solicitante.id == id_cliente]
+    def listar_por_distribuidor(self, id_distribuidor: int) -> list[Comision]:
+        comisiones = [c for c in self.objetos.values() if c.beneficiario.id == id_distribuidor]
+        return sorted(comisiones, key=lambda c: -c.fecha_inicio.toordinal())
 
     def restaurar(self, contenido: str) -> None:
         self._restaurar(contenido)
 
 
 class RepositorioTicketEnMemoria(_AlmacenEnMemoria, RepositorioTicket):
+    def __init__(self):
+        super().__init__()
+        self.escalamientos: list[tuple[int, int, str]] = []  # (id_ticket, id_empleado, motivo) de cada ``escalar``
+        self.escalar_falla_con: ErrorDominio | None = None  # el error que daría pr_escalar_ticket
+
     def insertar(self, objeto: Ticket) -> int:
         return self._guardar_nuevo(objeto)
 
@@ -308,23 +329,18 @@ class RepositorioTicketEnMemoria(_AlmacenEnMemoria, RepositorioTicket):
     def buscar_por_reportante(self, id_usuario: int) -> list[Ticket]:
         return [t for t in self.objetos.values() if t.reportante.id == id_usuario]
 
+    def buscar_bandeja(self, orden_nivel: int) -> list[Ticket]:
+        return [t for t in self.objetos.values() if t.esta_abierto() and t.nivel_actual.orden == orden_nivel]
 
-class RepositorioMigracionEnMemoria(_AlmacenEnMemoria, RepositorioMigracion):
-    def insertar(self, objeto: ProcesoMigracion) -> int:
-        return self._guardar_nuevo(objeto)
-
-    def actualizar(self, objeto: ProcesoMigracion) -> None:
-        self._guardar(objeto)
-
-    def buscar_por_id(self, id: int) -> ProcesoMigracion:
-        return self._buscar(id)
-
-    def buscar_por_filtro(self, filtro: str) -> list[ProcesoMigracion]:
-        return [p for p in self.objetos.values() if self._coincide(filtro, p.estado.value)]
+    def escalar(self, id_ticket: int, id_empleado: int, motivo: str) -> None:
+        self._quizas_fallar()
+        if self.escalar_falla_con is not None:
+            raise self.escalar_falla_con
+        self.escalamientos.append((id_ticket, id_empleado, motivo))
 
 
 class RepositorioCatalogoEnMemoria(RepositorioCatalogo):
-    """Catálogos de solo lectura; por defecto, los mismos de schema.sql."""
+    """Catálogos de solo lectura; por defecto, los mismos de database/02_datos.sql."""
 
     def __init__(
         self,
@@ -442,25 +458,3 @@ class PasarelaPagoFalsa(PasarelaPago):
         if getattr(medio, "numero", "").endswith("0341"):
             return ""
         return f"REF-{uuid.uuid4().hex[:8]}"
-
-
-class RegistradorDominioFalso(RegistradorDominio):
-    """Rechaza (falla de red simulada) los dominios que contienen ``rechazo`` (D-06)."""
-
-    def __init__(self):
-        self.enviados: list[str] = []
-
-    def enviar(self, documento: str) -> None:
-        if "rechazo" in documento:
-            raise ConnectionError("Falla de red simulada en el registrador")
-        self.enviados.append(documento)
-
-
-class FuenteLegadaFalsa(FuenteLegada):
-    """Fuente legada en memoria: devuelve las líneas ``TIPO|csv`` que se le den (P-12)."""
-
-    def __init__(self, registros: list[str] | None = None):
-        self.registros = list(registros or [])
-
-    def leer_registros(self) -> list[str]:
-        return list(self.registros)

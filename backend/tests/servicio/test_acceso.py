@@ -1,4 +1,5 @@
-"""CU-AUTH-02, CU-AUTH-03 y catálogo: ServicioAcceso con repositorios en memoria."""
+"""Acceso (AUTH), RF-01 + RF-07 (registro con contratación) y RF-11 (el distribuidor entra): ServicioAcceso con
+repositorios en memoria."""
 
 from datetime import date
 
@@ -9,6 +10,7 @@ from chibchaweb.dominio.errores import (
     AutorizacionFallidaError,
     DuplicadoError,
     ErrorDominio,
+    ReglaNegocioError,
     UsuarioInactivoError,
     ValidacionError,
 )
@@ -30,7 +32,7 @@ def test_login_de_empleado_trae_rol_y_operaciones(acceso, empleado_soporte):
     acceso.iniciar_sesion("dev:soporte@chibchaweb.co")  # primer ingreso: vincula
     r = acceso.iniciar_sesion("dev:soporte@chibchaweb.co")
     assert (r.tipo_usuario, r.rol) == ("EMPLEADO", "Soporte")
-    assert set(r.operaciones) == {"ATENDER_TICKETS", "REGISTRAR_TICKET"}
+    assert set(r.operaciones) == {"ATENDER_TICKETS", "ESCALAR_TICKETS"}
 
 
 def test_rn07_fa1_primer_ingreso_vincula_por_correo_verificado(acceso, empleado_gestion):
@@ -56,9 +58,25 @@ def test_fa2_usuario_nuevo_devuelve_datos_para_el_registro(acceso, usuarios):
     assert not usuarios.objetos
 
 
-def test_distribuidor_no_es_autenticable_y_se_trata_como_no_registrado(acceso, distribuidor):
+def test_rf11_el_distribuidor_entra_con_tipo_distribuidor_sin_rol_ni_operaciones(acceso, distribuidor):
+    """El primer ingreso lo vincula por correo verificado (RN-07) y entra como DISTRIBUIDOR."""
     r = acceso.iniciar_sesion("dev:contacto@andesdigital.co")
+    assert r.registrado and (r.tipo_usuario, r.rol, r.operaciones) == ("DISTRIBUIDOR", None, ())
+    assert r.id_usuario == distribuidor.id and r.nombre == "Andes Digital"
+    assert distribuidor.cuenta.identificador_externo == "dev|contacto@andesdigital.co"
+    assert distribuidor.cuenta.ultimo_acceso is not None
+    assert acceso.iniciar_sesion("dev:contacto@andesdigital.co").tipo_usuario == "DISTRIBUIDOR"  # ya por sub
+
+
+def test_rf11_el_distribuidor_con_correo_no_verificado_no_se_vincula(acceso, distribuidor):
+    r = acceso.iniciar_sesion("dev-noverificado:contacto@andesdigital.co")
     assert not r.registrado and distribuidor.cuenta is None
+
+
+def test_rf11_un_distribuidor_inactivo_no_entra(acceso, distribuidor):
+    distribuidor.inactivar()
+    with pytest.raises(UsuarioInactivoError):
+        acceso.iniciar_sesion("dev:contacto@andesdigital.co")
 
 
 def test_fa3_usuario_inactivo(acceso, cliente_suelto, usuarios):
@@ -90,16 +108,20 @@ def test_rn08_cuenta_ya_vinculada_a_otro_sub_no_se_reasigna(acceso, cliente_suel
 
 
 # --- CU-AUTH-03 ----------------------------------------------------------------------------------
-def test_registro_crea_cliente_sitio_y_suscripcion(acceso, usuarios, suscripciones, validador, datos_registro):
+def test_registro_crea_el_cliente_y_contrata_el_sitio_con_la_referencia_de_la_pasarela(
+    acceso, usuarios, suscripciones, validador, pasarela, datos_registro
+):
     id = acceso.registrarse(datos_registro())
     cliente = usuarios.buscar_por_id(id)
     assert isinstance(cliente, Cliente) and cliente.correo == "laura@correo.co" and cliente.nombre == "Laura Gómez"
     assert cliente.cuenta.identificador_externo == "dev|laura@correo.co"
     assert cliente.residencia.pais == "Colombia" and cliente.medio_pago.descripcion() == "VISA •••• 4242"
-    (s,) = suscripciones.objetos.values()
-    assert s.sitio.subdominio == "tiendalaura.chibchaweb.com" and s.sitio.plataforma.value == "UNIX"  # RN-14, P-15
-    assert s.fecha_corte == s.fecha_inicio  # RN-04
-    assert s.monto_del_periodo() == 54  # Oro + Semestral, RN-01
+    # RF-07: la suscripción y el pago los crea pr_contratar_hosting; el servicio ya no inserta la suscripción
+    assert not suscripciones.objetos
+    ((id_cliente, subdominio, plataforma, paquete, plan, referencia),) = suscripciones.contrataciones
+    assert (id_cliente, subdominio, plataforma, paquete, plan) == (id, "tiendalaura.chibchaweb.co", "UNIX", 2, 3)
+    assert referencia.startswith("REF-")
+    assert pasarela.cobros[0][1] == 54  # Oro + Semestral por el primer periodo, RN-01
     assert len(validador.verificados) == 1  # RN-10
     assert cliente.medio_pago.codigo_seguridad is None  # RN-12
 
@@ -160,9 +182,43 @@ def test_registro_acepta_codigo_de_seguridad_de_4_digitos(acceso, datos_registro
 
 
 def test_registro_con_subdominio_completo_no_duplica_el_sufijo(acceso, suscripciones, datos_registro):
-    acceso.registrarse(datos_registro(sitio="tienda.chibchaweb.com"))
-    (s,) = suscripciones.objetos.values()
-    assert s.sitio.subdominio == "tienda.chibchaweb.com"
+    acceso.registrarse(datos_registro(sitio="tienda.chibchaweb.co"))
+    assert suscripciones.contrataciones[0][1] == "tienda.chibchaweb.co"
+
+
+def test_registro_con_cobro_rechazado_por_la_pasarela_pasa_referencia_nula_y_la_bd_aborta(
+    acceso, suscripciones, datos_registro
+):
+    """Tarjeta que termina en 0341 (D-06): la pasarela rechaza y el procedimiento recibe NULL (422 en la web)."""
+    with pytest.raises(ReglaNegocioError, match="rechazó el cobro"):
+        acceso.registrarse(datos_registro(numero_tarjeta="4000000000000341"))
+    assert not suscripciones.contrataciones
+
+
+def test_registro_con_falla_de_la_pasarela_pasa_referencia_nula(acceso, suscripciones, datos_registro):
+    class PasarelaCaida:
+        def cobrar(self, medio, monto):
+            raise ConnectionError("sin red")
+
+    acceso._pasarela = PasarelaCaida()
+    with pytest.raises(ReglaNegocioError):
+        acceso.registrarse(datos_registro())
+
+
+def test_registro_pide_la_autorizacion_antes_de_insertar_al_cliente(acceso, usuarios, pasarela, datos_registro):
+    orden = []
+    cobrar = pasarela.cobrar
+    pasarela.cobrar = lambda medio, monto: (orden.append("pasarela"), cobrar(medio, monto))[1]
+    insertar = usuarios.insertar
+    usuarios.insertar = lambda u: (orden.append("insertar"), insertar(u))[1]
+    acceso.registrarse(datos_registro())
+    assert orden == ["pasarela", "insertar"]
+
+
+def test_registro_con_subdominio_repetido_lo_rechaza_la_bd_con_regla_de_negocio(acceso, suscripciones, datos_registro):
+    suscripciones.fallar_con = ReglaNegocioError("El subdominio tiendalaura.chibchaweb.co ya está registrado")
+    with pytest.raises(ReglaNegocioError, match="ya está registrado"):
+        acceso.registrarse(datos_registro())
 
 
 def test_registro_duplicado_se_propaga(acceso, usuarios, datos_registro):
@@ -182,7 +238,13 @@ def test_catalogo_de_paquetes_y_planes(acceso):
 
 
 def test_catalogo_de_roles(empleados):
-    assert [r.titulo for r in empleados.consultar_roles()] == ["Gestión", "Soporte", "Administrador"]
+    assert [r.titulo for r in empleados.consultar_roles()] == [
+        "Administrador",
+        "Gestión",
+        "Soporte",
+        "Facturación",
+        "Comercial",
+    ]
 
 
 # --- verificar_usuario_activo (P-25): las sesiones de un empleado dado de baja dejan de servir -----
@@ -190,11 +252,16 @@ def test_verificar_usuario_activo_deja_pasar_a_un_activo_y_devuelve_su_acceso_ac
     acceso, empleado_gestion, catalogo
 ):
     actual = acceso.verificar_usuario_activo(empleado_gestion.id)
-    assert actual.registrado and actual.rol == "Gestión" and "GESTIONAR_EMPLEADOS" in actual.operaciones
-    empleado_gestion.cambiar_rol(catalogo.buscar_rol(2))  # S-3: el cambio de cargo se ve de inmediato
+    assert actual.registrado and actual.rol == "Gestión" and "CALCULAR_COMISIONES" in actual.operaciones
+    empleado_gestion.cambiar_rol(catalogo.buscar_rol(3))  # S-3: el cambio de cargo se ve de inmediato
     actual = acceso.verificar_usuario_activo(empleado_gestion.id)
-    assert actual.rol == "Soporte" and "GESTIONAR_EMPLEADOS" not in actual.operaciones
+    assert actual.rol == "Soporte" and "CALCULAR_COMISIONES" not in actual.operaciones
     assert "ATENDER_TICKETS" in actual.operaciones
+
+
+def test_verificar_usuario_activo_de_un_distribuidor_devuelve_su_tipo(acceso, distribuidor):
+    actual = acceso.verificar_usuario_activo(distribuidor.id)
+    assert (actual.tipo_usuario, actual.rol, actual.operaciones) == ("DISTRIBUIDOR", None, ())
 
 
 def test_verificar_usuario_activo_rechaza_al_inactivo_y_al_que_ya_no_existe(acceso, empleado_gestion):

@@ -3,7 +3,7 @@
 No se usa la BD de pruebas compartida ni la marca ``django_db``: la prueba corta la conexión de verdad (se cierran
 los sockets y el puerto deja de aceptar conexiones), así que no puede ir dentro de la transacción que
 pytest-django abre por cada prueba ni dejar datos en la BD que usan las demás. Se crea una base propia
-(``<BD de pruebas>_caida``) con ``schema.sql`` + ``seed_dev.sql`` y se borra al terminar el módulo.
+(``<BD de pruebas>_caida``) con los scripts de ``database/`` y se borra al terminar el módulo.
 """
 
 import socket
@@ -15,7 +15,7 @@ from django.db import connections
 from psycopg import sql
 
 from config.contenedor import contenedor
-from tests.conftest import _DOCS
+from tests.conftest import aplicar_scripts
 
 
 class ProxyTcp:
@@ -138,8 +138,7 @@ def base_aislada(django_db_blocker):
         port=parametros["PORT"] or 5432,
         autocommit=True,
     ) as bd:
-        for archivo in ("schema.sql", "seed_dev.sql"):
-            bd.execute((_DOCS / archivo).read_text(encoding="utf-8"))
+        aplicar_scripts(bd.execute)
     yield nombre
     with django_db_blocker.unblock():
         connections["default"].close()

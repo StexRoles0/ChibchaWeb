@@ -229,10 +229,10 @@ def test_archivo_plano_validaciones(tmp_path):
 
 def test_gestor_con_archivo_plano_de_punta_a_punta(tmp_path, algoritmos):
     gestor = GestorContingencia(algoritmos, "Twofish", ArchivoPlano(str(tmp_path / "respaldo.txt")))
-    gestor.respaldar("SolicitudDominio.insertar", CONTENIDO)
+    gestor.respaldar("Comision.insertar", CONTENIDO)
     gestor.cambiar_algoritmo("Camellia")
     gestor.respaldar("Suscripcion.actualizar", "otro")
-    assert gestor.recuperar_pendientes() == [f"SolicitudDominio.insertar|{CONTENIDO}", "Suscripcion.actualizar|otro"]
+    assert gestor.recuperar_pendientes() == [f"Comision.insertar|{CONTENIDO}", "Suscripcion.actualizar|otro"]
 
 
 def test_rn29_tipo_de_evento_autenticado(gestor, medio):

@@ -24,8 +24,8 @@ export const CLIENTE_ROUTES: Routes = [
         children: [{ path: 'eliminar', children: [] }],
       },
       {
-        path: 'dominios',
-        loadComponent: () => import('./dominios').then((m) => m.Dominios),
+        path: 'contratar',
+        loadComponent: () => import('./contratar').then((m) => m.Contratar),
       },
       {
         path: 'soporte',

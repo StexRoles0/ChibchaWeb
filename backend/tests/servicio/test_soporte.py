@@ -1,4 +1,5 @@
-"""CU-SOP-01, CU-SOP-02 y CU-SOP-03: ServicioSoporte con repositorios en memoria."""
+"""CU-SOP-01, CU-SOP-02, RF-13 (bandeja por nivel), RF-14 y RF-15 (enrutamiento): ServicioSoporte con repositorios en
+memoria. El escalamiento lo hace ``pr_escalar_ticket``: aquí solo se comprueba la orquestación."""
 
 from datetime import date, datetime
 
@@ -156,29 +157,31 @@ def test_rn24_solo_abiertos_cuando_la_fecha_no_tiene_tickets(soporte, ticket):
 
 
 # --- SOP-03 (RN-23) ------------------------------------------------------------------------------
-def test_rn23_escalar_pasa_al_nivel_siguiente_con_movimiento(soporte, tickets, ticket, empleado_soporte):
-    soporte.enrutar_por_nivel_servicio(ticket.id, empleado_soporte.id, True, "Requiere a gestión")
+def test_rf14_escalar_llama_al_procedimiento_con_el_ticket_el_empleado_y_el_motivo(
+    soporte, tickets, ticket, empleado_soporte
+):
+    soporte.enrutar_por_nivel_servicio(ticket.id, empleado_soporte.id, True, "  Requiere a gestión ")
+    assert tickets.escalamientos == [(ticket.id, empleado_soporte.id, "Requiere a gestión")]
+    # el servicio no cambia ni guarda el ticket: el nivel y el estado los mueve el trigger RN-14 de la BD
     t = tickets.buscar_por_id(ticket.id)
-    assert (t.estado, t.nivel_actual.nombre) == (EstadoTicket.ESCALADO, "Gestión")
-    (m,) = t.movimientos
-    assert (m.responsable, m.observacion, m.estado_resultante, m.nivel_resultante.nombre) == (
-        empleado_soporte,
-        "Requiere a gestión",
-        EstadoTicket.ESCALADO,
-        "Gestión",
-    )
+    assert (t.estado, t.nivel_actual.nombre, t.movimientos) == (EstadoTicket.ABIERTO, "Soporte", ())
 
 
-def test_rn23_escalar_hasta_el_ultimo_nivel_y_un_escalamiento_mas_es_409(soporte, tickets, ticket, empleado_soporte):
-    soporte.enrutar_por_nivel_servicio(ticket.id, empleado_soporte.id, True, "a gestión")
-    soporte.enrutar_por_nivel_servicio(ticket.id, empleado_soporte.id, True, "a desarrollo")
-    assert tickets.buscar_por_id(ticket.id).nivel_actual.es_ultimo
-    with pytest.raises(EstadoInvalidoError):
+def test_rf14_los_errores_de_la_bd_al_escalar_llegan_como_regla_de_negocio(soporte, tickets, ticket, empleado_soporte):
+    tickets.escalar_falla_con = ReglaNegocioError("El ticket 1 ya está en el nivel 3 (Desarrollo), el último nivel")
+    with pytest.raises(ReglaNegocioError, match="el último nivel"):
         soporte.enrutar_por_nivel_servicio(ticket.id, empleado_soporte.id, True, "más arriba no hay")
-    assert len(tickets.buscar_por_id(ticket.id).movimientos) == 2
+    assert tickets.escalamientos == []
 
 
-def test_rn23_resolver_deja_el_ticket_resuelto(soporte, tickets, ticket, empleado_soporte):
+def test_rf14_escalar_un_ticket_resuelto_lo_rechaza_la_bd_no_el_dominio(soporte, tickets, ticket, empleado_soporte):
+    soporte.enrutar_por_nivel_servicio(ticket.id, empleado_soporte.id, False, "listo")
+    tickets.escalar_falla_con = ReglaNegocioError("El ticket 1 ya está resuelto y no se puede escalar")
+    with pytest.raises(ReglaNegocioError, match="ya está resuelto"):
+        soporte.enrutar_por_nivel_servicio(ticket.id, empleado_soporte.id, True, "otra vez")
+
+
+def test_rf15_resolver_deja_el_ticket_resuelto(soporte, tickets, ticket, empleado_soporte):
     soporte.enrutar_por_nivel_servicio(ticket.id, empleado_soporte.id, False, "Se reinició el servidor")
     t = tickets.buscar_por_id(ticket.id)
     assert (t.estado, t.nivel_actual.nombre, t.movimientos[0].resulta_en_resolucion()) == (
@@ -188,11 +191,11 @@ def test_rn23_resolver_deja_el_ticket_resuelto(soporte, tickets, ticket, emplead
     )
 
 
-@pytest.mark.parametrize("escalar", [True, False])
-def test_rn23_un_ticket_resuelto_no_admite_mas_cambios_409(soporte, ticket, empleado_soporte, escalar):
+def test_rf15_resolver_un_ticket_ya_resuelto_es_409(soporte, tickets, ticket, empleado_soporte):
     soporte.enrutar_por_nivel_servicio(ticket.id, empleado_soporte.id, False, "listo")
     with pytest.raises(EstadoInvalidoError):
-        soporte.enrutar_por_nivel_servicio(ticket.id, empleado_soporte.id, escalar, "otra vez")
+        soporte.enrutar_por_nivel_servicio(ticket.id, empleado_soporte.id, False, "otra vez")
+    assert len(tickets.buscar_por_id(ticket.id).movimientos) == 1
 
 
 @pytest.mark.parametrize("escalar", [True, False])
@@ -204,9 +207,9 @@ def test_rn23_la_observacion_es_obligatoria_422(soporte, tickets, ticket, emplea
     assert t.estado is EstadoTicket.ABIERTO and t.movimientos == ()
 
 
-def test_rn23_solo_un_empleado_de_soporte_enruta(soporte, ticket, empleado_gestion, cliente_registrado):
+def test_rn23_solo_un_empleado_de_soporte_enruta(soporte, tickets, ticket, empleado_gestion, cliente_registrado):
     with pytest.raises(ReglaNegocioError):
-        soporte.enrutar_por_nivel_servicio(ticket.id, empleado_gestion.id, True, "yo no atiendo")
+        soporte.enrutar_por_nivel_servicio(ticket.id, empleado_gestion.id, False, "yo no atiendo")
     with pytest.raises(ReglaNegocioError):
         soporte.enrutar_por_nivel_servicio(ticket.id, cliente_registrado.id, False, "soy el cliente")
 
@@ -225,6 +228,41 @@ def test_rn23_un_empleado_inactivo_no_enruta(soporte, ticket, empleado_soporte):
 
 
 def test_el_detalle_del_ticket_usa_las_convenciones_del_frontend(soporte, consultas, ticket, empleado_soporte):
-    soporte.enrutar_por_nivel_servicio(ticket.id, empleado_soporte.id, True, "a gestión")
+    soporte.enrutar_por_nivel_servicio(ticket.id, empleado_soporte.id, False, "resuelto")
     campos = dict(c.split(": ", 1) for c in consultas.consultar_detalle(TipoEntidad.TICKET, ticket.id).campos)
-    assert (campos["nivel"], campos["estado"], campos["reportante"]) == ("Gestión", "ESCALADO", "Laura Gómez (cliente)")
+    assert (campos["nivel"], campos["estado"], campos["reportante"]) == ("Soporte", "RESUELTO", "Laura Gómez (cliente)")
+
+
+# --- RF-13 bandeja por nivel ----------------------------------------------------------------------
+def _ticket_en(tickets, catalogo, cliente, orden, estado, fecha, descripcion="x"):
+    nivel = next(n for n in catalogo.niveles if n.orden == orden)
+    t = Ticket(descripcion, CategoriaTicket.OTRA, cliente, catalogo.buscar_nivel_inicial(), fecha_creacion=fecha)
+    t._nivel_actual, t._estado = nivel, estado  # lo que dejaría la BD tras los movimientos
+    return tickets.insertar(t)
+
+
+def test_rf13_la_bandeja_trae_abiertos_y_escalados_del_nivel_del_mas_antiguo_al_mas_reciente(
+    soporte, tickets, catalogo, cliente_registrado
+):
+    reciente = _ticket_en(tickets, catalogo, cliente_registrado, 1, EstadoTicket.ABIERTO, en(20))
+    antiguo = _ticket_en(tickets, catalogo, cliente_registrado, 1, EstadoTicket.ABIERTO, en(5))
+    medio = _ticket_en(tickets, catalogo, cliente_registrado, 1, EstadoTicket.ESCALADO, en(10))
+    _ticket_en(tickets, catalogo, cliente_registrado, 1, EstadoTicket.RESUELTO, en(1))  # resuelto: no aparece
+    _ticket_en(tickets, catalogo, cliente_registrado, 2, EstadoTicket.ESCALADO, en(2))  # otro nivel
+    assert [f.id for f in soporte.consultar_bandeja(1)] == [antiguo, medio, reciente]
+    assert [f.estado for f in soporte.consultar_bandeja("1")] == ["ABIERTO", "ESCALADO", "ABIERTO"]
+
+
+def test_rf13_cada_nivel_tiene_su_bandeja_con_la_forma_del_resumen(soporte, tickets, catalogo, cliente_registrado):
+    en_dos = _ticket_en(tickets, catalogo, cliente_registrado, 2, EstadoTicket.ESCALADO, en(2))
+    en_tres = _ticket_en(tickets, catalogo, cliente_registrado, 3, EstadoTicket.ESCALADO, en(3))
+    assert soporte.consultar_bandeja(2) == [ResumenDTO(en_dos, "OTRA", "Gestión", "ESCALADO")]
+    assert soporte.consultar_bandeja(3) == [ResumenDTO(en_tres, "OTRA", "Desarrollo", "ESCALADO")]
+    assert soporte.consultar_bandeja(1) == []
+
+
+@pytest.mark.parametrize("nivel", [None, "", "0", "4", "tres", "1.5"])
+def test_rf13_nivel_ausente_o_invalido_es_422_en_nivel(soporte, nivel):
+    with pytest.raises(ValidacionError) as error:
+        soporte.consultar_bandeja(nivel)
+    assert error.value.campo == "nivel"

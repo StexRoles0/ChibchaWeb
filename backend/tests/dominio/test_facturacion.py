@@ -1,4 +1,6 @@
-"""Pagos, comisiones y cheques: RN-19, RN-20 y RN-21."""
+"""Pagos, comisiones y cheques: RF-09 (monto = base × porcentaje) y RF-10 (cheque manual).
+
+La categoría y el porcentaje los asigna el trigger RN-11 de la BD, no el dominio."""
 
 from datetime import date, datetime
 from decimal import Decimal
@@ -6,15 +8,14 @@ from decimal import Decimal
 import pytest
 
 from chibchaweb.dominio._comun import ZONA
-from chibchaweb.dominio.errores import ReglaNegocioError, ValidacionError
+from chibchaweb.dominio.errores import EstadoInvalidoError, ReglaNegocioError, ValidacionError
 from chibchaweb.dominio.facturacion import (
-    CategoriaBasica,
-    CategoriaDistribuidor,
-    CategoriaPremium,
     Cheque,
     Comision,
     EstadoPago,
     Pago,
+    ResultadoRenovacion,
+    mes_a_fecha,
 )
 
 
@@ -72,42 +73,10 @@ def test_pago_validaciones(referido):
         Pago(Decimal("1"), EstadoPago.EXITOSO, referido, referencia_franquicia="R" * 101)
 
 
-# --- RN-19 categorías (Strategy) ----------------------------------------------------------------
+# --- RF-09 comisión ----------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("cantidad", "basica", "premium"), [(0, True, False), (100, True, False), (101, False, True), (5000, False, True)]
-)
-def test_rn19_limites_de_categoria(cantidad, basica, premium):
-    assert CategoriaBasica().aplica_a(cantidad) is basica
-    assert CategoriaPremium().aplica_a(cantidad) is premium
-
-
-def test_rn19_nombre_y_porcentaje_de_cada_estrategia():
-    b, p = CategoriaBasica(), CategoriaPremium()
-    assert isinstance(b, CategoriaDistribuidor) and isinstance(p, CategoriaDistribuidor)
-    assert (b.nombre(), b.porcentaje(), b.porcentaje_comision, b.limite_superior) == (
-        "Básico",
-        Decimal("0.10"),
-        Decimal("0.10"),
-        100,
-    )
-    assert (p.nombre(), p.porcentaje(), p.porcentaje_comision, p.limite_inferior) == (
-        "Premium",
-        Decimal("0.15"),
-        Decimal("0.15"),
-        101,
-    )
-    with pytest.raises(ValidacionError):
-        b.aplica_a(-1)
-    with pytest.raises(TypeError):
-        CategoriaDistribuidor()  # type: ignore[abstract]
-
-
-# --- RN-20 comisión ----------------------------------------------------------------------------
-
-
-def test_rn20_monto_es_suma_de_pagos_por_porcentaje(comision, referido):
+def test_rf09_monto_es_suma_de_pagos_por_porcentaje(comision, referido):
     p1, p2 = _pago(referido, "54.00"), _pago(referido, "28.50", dia=20)
     comision.agregar_pago_base(p1)
     comision.agregar_pago_base(p2)
@@ -116,20 +85,20 @@ def test_rn20_monto_es_suma_de_pagos_por_porcentaje(comision, referido):
     assert comision.pagos_base == (p1, p2)
 
 
-def test_rn20_premium_15_por_ciento(distribuidor, referido):
+def test_rf09_premium_15_por_ciento(distribuidor, referido):
     c = Comision(date(2026, 11, 1), date(2026, 11, 30), 150, "Premium", Decimal("0.15"), distribuidor)
     c.agregar_pago_base(_pago(referido, "54.00"))
     assert c.calcular_monto() == Decimal("8.10")
 
 
-def test_rn20_rechaza_pago_fallido_o_ya_comisionado(comision, referido):
+def test_rf09_rechaza_pago_fallido_o_ya_comisionado(comision, referido):
     with pytest.raises(ReglaNegocioError):
         comision.agregar_pago_base(_pago(referido, estado=EstadoPago.FALLIDO))
     with pytest.raises(ReglaNegocioError):
         comision.agregar_pago_base(_pago(referido, comisionado=True))
 
 
-def test_rn20_rechaza_pago_fuera_del_periodo(distribuidor, referido):
+def test_rf09_rechaza_pago_fuera_del_periodo(distribuidor, referido):
     c = Comision(date(2026, 11, 16), date(2026, 11, 30), 1, "Básico", Decimal("0.10"), distribuidor)
     pago = _pago(referido, dia=15)
     with pytest.raises(ReglaNegocioError):
@@ -137,13 +106,13 @@ def test_rn20_rechaza_pago_fuera_del_periodo(distribuidor, referido):
     assert not pago.comisionado
 
 
-def test_rn20_rechaza_pago_de_cliente_no_referido(comision, nuevo_cliente, nueva_suscripcion):
+def test_rf09_rechaza_pago_de_cliente_no_referido(comision, nuevo_cliente, nueva_suscripcion):
     ajeno = nueva_suscripcion(nuevo_cliente(correo="x@y.co", id=50), id=5)
     with pytest.raises(ReglaNegocioError):
         comision.agregar_pago_base(_pago(ajeno))
 
 
-def test_rn20_comision_sin_pagos_vale_cero(comision):
+def test_rf09_comision_sin_pagos_vale_cero(comision):
     assert comision.calcular_monto() == Decimal("0.00")
 
 
@@ -168,20 +137,92 @@ def test_comision_validaciones_y_getters(distribuidor, comision):
         Comision(date(2026, 11, 1), date(2026, 11, 2), 1, "Básico", Decimal("0.1"), None)  # type: ignore[arg-type]
 
 
-# --- RN-21 cheque ------------------------------------------------------------------------------
+def test_rf09_la_base_cargada_de_la_bd_reemplaza_a_los_pagos(distribuidor):
+    """El listado trae la base sumada por la BD: monto = round(base × porcentaje, 2) con HALF_UP."""
+    c = Comision(
+        date(2026, 10, 1), date(2026, 10, 31), 2, "BASICO", Decimal("0.10"), distribuidor, id=1, base=Decimal("35.00")
+    )
+    assert c.base == Decimal("35.00") and c.calcular_monto() == Decimal("3.50") and c.mes == "2026-10"
+    redondeo = Comision(
+        date(2026, 10, 1), date(2026, 10, 31), 2, "BASICO", Decimal("0.15"), distribuidor, base=Decimal("0.50")
+    )
+    assert redondeo.calcular_monto() == Decimal("0.08")  # 0.075 sube a 0.08
 
 
-def test_rn21_asociar_cheque_una_sola_vez(comision, referido):
+@pytest.mark.parametrize("texto", ["2026-10", " 2026-10 "])
+def test_rf09_mes_a_fecha_devuelve_el_primer_dia(texto):
+    assert mes_a_fecha(texto) == date(2026, 10, 1)
+
+
+@pytest.mark.parametrize("texto", ["", None, "2026-13", "2026-00", "26-10", "2026/10", "2026-10-01", "octubre"])
+def test_rf09_mes_a_fecha_rechaza_formatos_invalidos(texto):
+    with pytest.raises(ValidacionError) as error:
+        mes_a_fecha(texto)
+    assert error.value.campo == "mes"
+
+
+def test_rf08_resultados_de_la_renovacion():
+    assert [r.value for r in ResultadoRenovacion] == ["EXITOSO", "FALLIDO", "TARJETA_VENCIDA"]
+    assert ResultadoRenovacion("TARJETA_VENCIDA") is ResultadoRenovacion.TARJETA_VENCIDA
+
+
+# --- RF-10 cheque manual ---------------------------------------------------------------------
+
+
+@pytest.fixture
+def comision_octubre(distribuidor):
+    return Comision(
+        date(2026, 10, 1), date(2026, 10, 31), 2, "BASICO", Decimal("0.10"), distribuidor, id=2, base=Decimal("35.00")
+    )
+
+
+def test_rf10_emitir_cheque_toma_beneficiario_y_monto_de_la_comision(comision_octubre, distribuidor):
+    cheque = comision_octubre.emitir_cheque("CHQ-2026-0200", date(2026, 11, 3))
+    assert (cheque.numero, cheque.beneficiario, cheque.monto) == ("CHQ-2026-0200", distribuidor.nombre, Decimal("3.50"))
+    assert cheque.fecha_emision == date(2026, 11, 3)
+    assert comision_octubre.tiene_cheque() and comision_octubre.cheque is cheque
+
+
+def test_rf10_la_fecha_de_emision_puede_ser_el_ultimo_dia_del_periodo(comision_octubre):
+    assert comision_octubre.emitir_cheque("A-1", date(2026, 10, 31)).fecha_emision == date(2026, 10, 31)
+
+
+def test_rf10_un_segundo_cheque_es_estado_invalido(comision_octubre):
+    comision_octubre.emitir_cheque("CHQ-1", date(2026, 11, 3))
+    with pytest.raises(EstadoInvalidoError):
+        comision_octubre.emitir_cheque("CHQ-2", date(2026, 11, 3))
+
+
+@pytest.mark.parametrize("numero", ["", "   ", None, "X" * 31])
+def test_rf10_numero_vacio_o_de_mas_de_30_caracteres(comision_octubre, numero):
+    with pytest.raises(ValidacionError) as error:
+        comision_octubre.emitir_cheque(numero, date(2026, 11, 3))
+    assert error.value.campo == "numero" and not comision_octubre.tiene_cheque()
+
+
+@pytest.mark.parametrize("fecha", [None, date(2026, 10, 30)])
+def test_rf10_fecha_ausente_o_anterior_al_fin_del_periodo(comision_octubre, fecha):
+    with pytest.raises(ValidacionError) as error:
+        comision_octubre.emitir_cheque("CHQ-1", fecha)
+    assert error.value.campo == "fechaEmision" and not comision_octubre.tiene_cheque()
+
+
+def test_rf10_el_numero_de_cheque_es_libre_hasta_30_caracteres(comision_octubre):
+    assert comision_octubre.emitir_cheque("cualquier-texto-123", date(2026, 11, 3)).numero == "cualquier-texto-123"
+    assert Cheque("X" * 30, "Andes", Decimal("1"), date(2026, 12, 1)).numero == "X" * 30
+
+
+def test_rf10_asociar_cheque_una_sola_vez(comision, referido):
     comision.agregar_pago_base(_pago(referido, "540.00"))
     cheque = Cheque("CHQ-2026-000007", "Andes Digital SAS (900123456)", Decimal("54.00"), date(2026, 12, 1))
     assert not comision.tiene_cheque()
     comision.asociar_cheque(cheque)
     assert comision.tiene_cheque() and comision.cheque is cheque
-    with pytest.raises(ReglaNegocioError):
+    with pytest.raises(EstadoInvalidoError):
         comision.asociar_cheque(cheque)
 
 
-def test_rn21_cheque_exige_pagos_y_monto_coincidente(comision, referido):
+def test_rf10_cheque_exige_base_y_monto_coincidente(comision, referido):
     cheque = Cheque("CHQ-2026-000007", "Andes", Decimal("54.00"), date(2026, 12, 1))
     with pytest.raises(ReglaNegocioError):
         comision.asociar_cheque(cheque)
@@ -190,13 +231,13 @@ def test_rn21_cheque_exige_pagos_y_monto_coincidente(comision, referido):
         comision.asociar_cheque(cheque)
 
 
-@pytest.mark.parametrize("numero", ["CHQ-2026-7", "chq-2026-000007", "CHQ-26-000007", ""])
-def test_rn21_formato_del_numero_de_cheque(numero):
+@pytest.mark.parametrize("numero", ["", "   ", "X" * 31])
+def test_rf10_numero_de_cheque_obligatorio_y_de_maximo_30(numero):
     with pytest.raises(ValidacionError):
         Cheque(numero, "Andes", Decimal("1"), date(2026, 12, 1))
 
 
-def test_rn21_cheque_validaciones_y_getters():
+def test_rf10_cheque_validaciones_y_getters():
     c = Cheque("CHQ-2026-000007", "Andes", Decimal("54"), date(2026, 12, 1), id=3)
     assert (c.numero, c.beneficiario, c.monto, c.fecha_emision) == (
         "CHQ-2026-000007",
@@ -232,5 +273,5 @@ def test_rn21_cheque_validaciones_y_getters():
         ("3000000.00", "TRES MILLONES DE DÓLARES CON 00/100"),
     ],
 )
-def test_rn21_monto_en_letras(monto, letras):
+def test_rf10_monto_en_letras(monto, letras):
     assert Cheque("CHQ-2026-000001", "A", Decimal(monto), date(2026, 12, 1)).monto_en_letras() == letras

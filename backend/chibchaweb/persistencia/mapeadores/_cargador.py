@@ -16,7 +16,9 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import cast
 
+from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist
+from django.db import DatabaseError, connection
 
 from chibchaweb.dominio.cuentas import (
     Cliente,
@@ -60,8 +62,35 @@ RELACIONES_CLIENTE = (
 
 
 # --------------------------------------------------------------------------------------------------
-# Cifrado del número de tarjeta (con los algoritmos del gestor de contingencia)
+# Cifrado del número de tarjeta
+#   · Escritura y lectura nuevas: pgcrypto en la BD (RNF-02), con la clave de ``settings.CLAVE_PGP``.
+#   · Filas con otro ``algoritmo_cifrado``: siguen leyéndose con los algoritmos del gestor de contingencia.
 # --------------------------------------------------------------------------------------------------
+
+ALGORITMO_PGP = "AES-256"
+_SQLSTATE_CLAVE_INCORRECTA = "39000"  # pgcrypto: "Wrong key or corrupt data"
+
+# El número y la clave viajan como parámetros: nunca se arman dentro del texto SQL.
+SQL_CIFRAR_NUMERO = "encode(pgp_sym_encrypt(%s, %s, 'cipher-algo=aes256'), 'base64')"
+_SQL_DESCIFRAR_NUMEROS = (
+    "SELECT id, pgp_sym_decrypt(decode(numero_cifrado, 'base64'), %s) "
+    "FROM tarjeta_credito WHERE algoritmo_cifrado = %s AND id = ANY(%s)"
+)
+
+
+def descifrar_numeros_pgp(ids_medio_pago: list[int]) -> dict[int, str]:
+    """Descifra con pgcrypto, en una sola consulta, los números de las tarjetas ``AES-256`` indicadas."""
+    if not ids_medio_pago:
+        return {}
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(_SQL_DESCIFRAR_NUMEROS, [settings.CLAVE_PGP, ALGORITMO_PGP, ids_medio_pago])
+            return {id: numero for id, numero in cursor.fetchall()}
+    except DatabaseError as exc:
+        if getattr(exc.__cause__, "sqlstate", None) == _SQLSTATE_CLAVE_INCORRECTA:
+            # No es una caída de la BD (503): es un error de configuración y no se debe respaldar nada.
+            raise RuntimeError("No se pudo descifrar el número de tarjeta: revise la clave CLAVE_PGP") from None
+        raise
 
 
 def _algoritmo(gestor: GestorContingencia, nombre: str) -> AlgoritmoCifrado:
@@ -69,12 +98,6 @@ def _algoritmo(gestor: GestorContingencia, nombre: str) -> AlgoritmoCifrado:
         if algoritmo.nombre() == nombre:
             return algoritmo
     raise ValidacionError("algoritmo", f"El algoritmo {nombre!r} no está disponible")
-
-
-def cifrar_numero(gestor: GestorContingencia, numero: str) -> tuple[str, str]:
-    """Devuelve ``(algoritmo, base64(cifrado))`` con el algoritmo activo del gestor."""
-    algoritmo = _algoritmo(gestor, gestor.algoritmo_activo)
-    return algoritmo.nombre(), algoritmo.cifrar(numero)
 
 
 def descifrar_numero(gestor: GestorContingencia, algoritmo: str, cifrado: str) -> str:
@@ -101,6 +124,7 @@ class Cargador:
         self._con_suscripciones: set[int] = set()
         self._suscripciones: dict[int, Suscripcion] = {}
         self._pagos: dict[int, Pago] = {}
+        self._numeros: dict[int, str] = {}  # id de medio de pago -> número descifrado con pgcrypto
 
     # --- catálogos y partes simples -------------------------------------------------------------
     def franquicia(self, fila: FranquiciaOrm) -> Franquicia:
@@ -203,6 +227,15 @@ class Cargador:
     def clientes(self, filas: Iterable[ClienteOrm], con_suscripciones: bool = True) -> list[Cliente]:
         """Reconstruye clientes; ``filas`` debe traer ``select_related(*RELACIONES_CLIENTE)``."""
         filas = list(filas)
+        self._numeros.update(
+            descifrar_numeros_pgp(
+                [
+                    f.medio_pago_id
+                    for f in filas
+                    if f.pk not in self._clientes and f.medio_pago.tarjeta.algoritmo_cifrado == ALGORITMO_PGP
+                ]
+            )
+        )
         resultado = []
         for fila in filas:
             if fila.pk not in self._clientes:
@@ -218,8 +251,11 @@ class Cargador:
             raise ValidacionError("gestor", "Se necesita el gestor para descifrar la tarjeta del cliente")
         u = fila.usuario
         t = fila.medio_pago.tarjeta
+        numero = self._numeros.get(fila.medio_pago_id)
+        if numero is None:  # fila con un algoritmo anterior: el gestor de contingencia la descifra
+            numero = descifrar_numero(self._gestor, t.algoritmo_cifrado, t.numero_cifrado)
         tarjeta = TarjetaCredito(
-            descifrar_numero(self._gestor, t.algoritmo_cifrado, t.numero_cifrado),
+            numero,
             t.vencimiento,
             self.franquicia(t.franquicia),
             id=fila.medio_pago_id,
@@ -314,6 +350,7 @@ class Cargador:
         for d in self.distribuidores(
             DistribuidorOrm.objects.filter(pk__in=[d.pk for d in distribuidores]).select_related("usuario")
         ):
+            self._reconstituir_cuenta(d, filas[d.id])  # RF-11: el distribuidor inicia sesión
             por_id[d.id] = d
         for i, f in filas.items():
             if f.tipo == "EMPLEADO":

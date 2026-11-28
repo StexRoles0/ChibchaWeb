@@ -17,7 +17,6 @@ from chibchaweb.dominio.cuentas import (
     Usuario,
 )
 from chibchaweb.dominio.errores import EstadoInvalidoError, NoEncontradoError, ReglaNegocioError, ValidacionError
-from chibchaweb.dominio.facturacion import CategoriaBasica, CategoriaPremium
 from chibchaweb.dominio.integraciones import IdentidadExterna
 from tests.dominio.conftest import VISA_OK, VISA_RECHAZADA_VALIDADOR
 from tests.falsos import ValidadorMedioPagoFalso
@@ -43,6 +42,12 @@ def test_usuario_valida_sus_datos(nuevo_cliente):
     with pytest.raises(ValidacionError) as e:
         c.telefono = "300-abc"
     assert e.value.campo == "telefono"
+    for valido in ("+57 601 745 2210", "+593 2 394 1020", "3001234567", ""):  # indicativo "+" inicial de la semilla
+        c.telefono = valido
+        assert c.telefono == valido
+    for invalido in ("57+601", "++57 1", "+57-601", "1" * 21, "+" + "1" * 20):
+        with pytest.raises(ValidacionError):
+            c.telefono = invalido
 
 
 def test_usuario_fechas_no_futuras_y_coherentes(nuevo_cliente):
@@ -75,17 +80,23 @@ def test_id_se_asigna_una_sola_vez(nuevo_cliente):
         nuevo_cliente().id = 0
 
 
-# --- RN-05 correo -----------------------------------------------------------------------------
+# --- RF-03 correo -----------------------------------------------------------------------------
 
 
-def test_rn05_cliente_no_puede_cambiar_su_correo(cliente):
-    with pytest.raises(ReglaNegocioError):
-        cliente.correo = "otro@correo.co"
-    cliente.correo = "LAURA@correo.co "  # mismo correo normalizado: permitido
+def test_rf03_cliente_puede_cambiar_su_correo(cliente):
+    cliente.correo = "otro@correo.co"
+    assert cliente.correo == "otro@correo.co"
+    cliente.correo = "LAURA@correo.co "  # se normaliza
     assert cliente.correo == "laura@correo.co"
 
 
-def test_rn05_empleado_si_puede_cambiar_correo(empleado_soporte):
+def test_rf03_el_correo_nuevo_del_cliente_debe_ser_valido(cliente):
+    with pytest.raises(ValidacionError) as e:
+        cliente.correo = "no-es-un-correo"
+    assert e.value.campo == "correo" and cliente.correo == "laura@correo.co"
+
+
+def test_rf03_empleado_tambien_puede_cambiar_correo(empleado_soporte):
     empleado_soporte.correo = "nuevo@chibchaweb.co"
     assert empleado_soporte.correo == "nuevo@chibchaweb.co"
 
@@ -109,15 +120,16 @@ def test_rn06_vincular_falla_si_ya_tiene_cuenta(cliente):
         cliente.vincular_cuenta(identidad)
 
 
-def test_rn06_distribuidor_no_es_autenticable_ni_vincula(distribuidor):
-    assert distribuidor.es_autenticable() is False
-    with pytest.raises(ReglaNegocioError):
-        distribuidor.vincular_cuenta(IdentidadExterna("x", "A", "a@b.co", True))
-    assert distribuidor.cuenta is None
+def test_rf11_el_distribuidor_es_autenticable_y_vincula_su_cuenta(distribuidor):
+    assert distribuidor.es_autenticable() is True
+    distribuidor.vincular_cuenta(IdentidadExterna("dev|a@b.co", "A", "a@b.co", True))
+    assert distribuidor.cuenta is not None and distribuidor.cuenta.titular is distribuidor
+    with pytest.raises(ReglaNegocioError):  # una sola cuenta de acceso por usuario
+        distribuidor.vincular_cuenta(IdentidadExterna("dev|a@b.co", "A", "a@b.co", True))
 
 
-def test_rn06_cliente_y_empleado_son_autenticables(cliente, empleado_soporte):
-    assert cliente.es_autenticable() and empleado_soporte.es_autenticable()
+def test_rn06_todos_los_usuarios_son_autenticables(cliente, empleado_soporte, distribuidor):
+    assert cliente.es_autenticable() and empleado_soporte.es_autenticable() and distribuidor.es_autenticable()
 
 
 # --- RN-07 / RN-08 identidad --------------------------------------------------------------------
@@ -217,7 +229,9 @@ def test_agregar_suscripcion_de_otro_titular_falla_y_no_duplica(cliente, nuevo_c
         (Direccion("Calle 1", " ", "110111"), False),
         (Direccion("Calle 1", "Bogotá", "123"), False),  # menos de 4
         (Direccion("Calle 1", "Bogotá", "12345678901"), False),  # más de 10
-        (Direccion("Calle 1", "Bogotá", "11-011"), False),  # no alfanumérico
+        (Direccion("Calle 1", "Accra", "GA-019"), True),  # el guion de los códigos de la semilla
+        (Direccion("Calle 1", "Bogotá", "11 011"), False),  # el espacio no se admite
+        (Direccion("Calle 1", "Bogotá", "11_011"), False),
         (Direccion("Calle 1", "Bogotá", "110111", pais=""), False),
     ],
 )
@@ -298,6 +312,13 @@ def test_rn11b_tarjeta_vencida_falla_y_mes_actual_es_vigente(nueva_tarjeta):
     assert e.value.campo == "vencimiento"
     assert nueva_tarjeta(vencimiento=date(2026, 11, 1)).esta_vigente() is True
     assert nueva_tarjeta(vencimiento=date(2026, 10, 31)).esta_vigente() is False
+
+
+def test_rn12_vigencia_a_una_fecha_usa_el_criterio_de_la_bd(nueva_tarjeta):
+    """Con fecha: vencida solo si el vencimiento es anterior a ese día (trigger RN-12 y procedimientos)."""
+    tarjeta = nueva_tarjeta(vencimiento=date(2026, 10, 31))
+    assert tarjeta.esta_vigente(date(2026, 10, 31)) is True
+    assert tarjeta.esta_vigente(date(2026, 11, 1)) is False
 
 
 @freeze_time("2026-11-16 15:00:00")
@@ -396,7 +417,7 @@ def test_rn15_codigo_distribuidor_valido(codigo):
     assert Distribuidor("A", "a@x.co", "1", "1", codigo).codigo == codigo
 
 
-@pytest.mark.parametrize("codigo", ["DIS-abc123", "DIS-12345", "XYZ-123456", "DIS-1234567", ""])
+@pytest.mark.parametrize("codigo", ["DIS-abc123", "DIS-1234", "XYZ-123456", "DIS-1234567", ""])
 def test_rn15_codigo_distribuidor_invalido(codigo):
     with pytest.raises(ValidacionError) as e:
         Distribuidor("A", "a@x.co", "1", "1", codigo)
@@ -404,19 +425,6 @@ def test_rn15_codigo_distribuidor_invalido(codigo):
 
 
 # --- Distribuidor / Empleado / Rol / Franquicia -------------------------------------------------
-
-
-def test_rn19_determinar_categoria_recorre_estrategias(distribuidor, nuevo_cliente):
-    categorias = [CategoriaBasica(), CategoriaPremium()]
-    assert distribuidor.determinar_categoria(categorias).nombre() == "Básico"
-    for i in range(101):
-        distribuidor.agregar_referido(nuevo_cliente(correo=f"c{i}@x.co", id=100 + i))
-    assert distribuidor.cantidad_referidos() == 101
-    assert distribuidor.determinar_categoria(categorias).nombre() == "Premium"
-    with pytest.raises(ReglaNegocioError):
-        distribuidor.determinar_categoria([CategoriaBasica()])
-    with pytest.raises(ReglaNegocioError):
-        distribuidor.determinar_categoria([])
 
 
 def test_distribuidor_comisiones_y_documento(distribuidor):
@@ -434,10 +442,10 @@ def test_distribuidor_comisiones_y_documento(distribuidor):
 
 def test_empleado_rol_y_permisos(empleado_soporte, catalogo):
     assert empleado_soporte.puede_realizar("ATENDER_TICKETS")
-    assert not empleado_soporte.puede_realizar("MIGRAR_DATOS")
-    empleado_soporte.cambiar_rol(catalogo.buscar_rol(3))
-    assert empleado_soporte.rol.nombre == "Administrador"
-    assert empleado_soporte.puede_realizar("MIGRAR_DATOS")
+    assert not empleado_soporte.puede_realizar("CALCULAR_COMISIONES")
+    empleado_soporte.cambiar_rol(catalogo.buscar_rol(2))
+    assert empleado_soporte.rol.nombre == "Gestión"
+    assert empleado_soporte.puede_realizar("CALCULAR_COMISIONES")
     with pytest.raises(ValidacionError):
         empleado_soporte.cambiar_rol(None)  # type: ignore[arg-type]
     empleado_soporte.documento = "E-2000"

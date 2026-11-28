@@ -41,11 +41,11 @@ class AutenticacionSesion(BaseAuthentication):
         """La baja lógica de un empleado (EMP-04) cierra sus sesiones y un cambio de cargo (EMP-03) se aplica en la
         siguiente petición: el rol y las operaciones se releen del empleado y no se confía en la cookie (RN-09, P-25).
 
-        Solo se comprueba a los empleados (un cliente se da de baja él mismo y cierra su sesión). Si la BD no
-        está disponible (RT04) no se bloquea y rigen los últimos valores de la sesión: la operación pedida
-        responderá 503 por su cuenta.
+        Solo se comprueba a los empleados y distribuidores (un cliente se da de baja él mismo y cierra su
+        sesión). Si la BD no está disponible (RT04) no se bloquea y rigen los últimos valores de la sesión: la
+        operación pedida responderá 503 por su cuenta.
         """
-        if sesion.get("tipo_usuario") != "EMPLEADO":
+        if sesion.get("tipo_usuario") not in ("EMPLEADO", "DISTRIBUIDOR"):
             return
         try:
             actual = contenedor().servicio_acceso.verificar_usuario_activo(sesion[CLAVE_ID])

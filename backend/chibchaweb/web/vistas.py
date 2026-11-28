@@ -16,7 +16,9 @@ from chibchaweb.web.autenticacion import AutenticacionSesion
 from chibchaweb.web.permisos import (
     Autenticado,
     EsCliente,
+    EsDistribuidor,
     HayIdentidadPendiente,
+    TieneAlgunaOperacion,
     TieneOperacion,
     TieneOperacionDeConsulta,
 )
@@ -176,6 +178,25 @@ class VistaSitios(VistaBase):
         return _lista(contenedor().servicio_clientes.consultar_sitios(sesion_usuario(request).id_usuario))
 
 
+class VistaSuscripciones(VistaBase):
+    """RF-07: ``POST /clientes/me/suscripciones`` contrata otro hosting."""
+
+    permission_classes = [EsCliente]
+
+    @transaccional
+    def post(self, request):
+        s = ser.ContratacionSerializer(data=request.data)
+        s.is_valid(raise_exception=True)
+        subdominio = contenedor().servicio_clientes.contratar_hosting(
+            sesion_usuario(request).id_usuario,
+            s.validated_data["sitio"],
+            s.validated_data["plataforma"],
+            s.validated_data["id_paquete"],
+            s.validated_data["id_plan"],
+        )
+        return Response({"subdominio": subdominio}, status=201)
+
+
 # --- Consultas -----------------------------------------------------------------------------------
 class VistaConsultaBasica(VistaBase):
     """CU-CON-01: ``GET /consultas/{tipoEntidad}?filtro=``."""
@@ -284,26 +305,57 @@ class VistaDistribuidor(VistaBase):
         return Response(status=204)
 
 
-# --- Dominios ------------------------------------------------------------------------------------
-class VistaSolicitudesDominio(VistaBase):
-    """CU-DOM-01/02: ``POST|GET /dominios/solicitudes``."""
+# --- Comisiones ----------------------------------------------------------------------------------
+class VistaComisiones(VistaBase):
+    """RF-09/RF-10: ``GET /comisiones?mes=AAAA-MM``."""
 
-    permission_classes = [EsCliente]
+    permission_classes = [TieneAlgunaOperacion("CALCULAR_COMISIONES", "REGISTRAR_CHEQUES")]
 
     def get(self, request):
-        return _lista(contenedor().servicio_dominios.consultar_solicitudes(sesion_usuario(request).id_usuario))
+        s = ser.MesSerializer(data=request.query_params)
+        s.is_valid(raise_exception=True)
+        comisiones = contenedor().servicio_comisiones.consultar_comisiones(s.validated_data["mes"])
+        return Response([asdict(c) for c in comisiones])
+
+
+class VistaCalculoComisiones(VistaBase):
+    """RF-09: ``POST /comisiones/calculo`` -> 201 ``{ mes, liquidadas }``."""
+
+    permission_classes = [TieneOperacion("CALCULAR_COMISIONES")]
 
     @transaccional
     def post(self, request):
-        """Único caso con dos llamadas: DOM-01 incluye a DOM-02 (api.md). Un registrador caído responde 201 FALLIDA."""
-        s = ser.SolicitudDominioSerializer(data=request.data)
+        s = ser.CalculoComisionesSerializer(data=request.data)
         s.is_valid(raise_exception=True)
-        servicio = contenedor().servicio_dominios
-        id_solicitud = servicio.registrar_solicitud_dominio(
-            sesion_usuario(request).id_usuario, s.validated_data["nombre"], s.validated_data["extension"]
+        resultado = contenedor().servicio_comisiones.calcular_comisiones(s.validated_data["mes"])
+        return Response(asdict(resultado), status=201)
+
+
+class VistaCheque(VistaBase):
+    """RF-10: ``POST /comisiones/{id}/cheque`` -> 201 con el cheque registrado."""
+
+    permission_classes = [TieneOperacion("REGISTRAR_CHEQUES")]
+
+    @transaccional
+    def post(self, request, id):
+        s = ser.ChequeSerializer(data=request.data)
+        s.is_valid(raise_exception=True)
+        cheque = contenedor().servicio_comisiones.registrar_cheque(
+            id, s.validated_data["numero"], s.validated_data["fecha_emision"]
         )
-        estado = servicio.generar_y_enviar_solicitud_xml(id_solicitud)
-        return Response({"id": id_solicitud, "estado": estado.value}, status=201)
+        return Response(asdict(cheque), status=201)
+
+
+class VistaMisComisiones(VistaBase):
+    """RF-11: ``GET /distribuidores/me/comisiones``, solo las del distribuidor de la sesión."""
+
+    permission_classes = [EsDistribuidor]
+
+    def get(self, request):
+        comisiones = contenedor().servicio_comisiones.consultar_comisiones_de_distribuidor(
+            sesion_usuario(request).id_usuario
+        )
+        return Response([asdict(c) for c in comisiones])
 
 
 # --- Soporte -------------------------------------------------------------------------------------
@@ -346,6 +398,17 @@ class VistaTicketsDiarios(VistaBase):
         return _lista(contenedor().servicio_soporte.consultar_tickets_diario(fecha))
 
 
+class VistaBandeja(VistaBase):
+    """RF-13: ``GET /tickets/bandeja?nivel=1|2|3``."""
+
+    permission_classes = [TieneOperacion("ATENDER_TICKETS")]
+
+    def get(self, request):
+        s = ser.NivelBandejaSerializer(data=request.query_params)
+        s.is_valid(raise_exception=True)
+        return _lista(contenedor().servicio_soporte.consultar_bandeja(s.validated_data["nivel"]))
+
+
 class VistaTicket(VistaBase):
     """``GET /tickets/{id}``."""
 
@@ -368,40 +431,6 @@ class VistaEnrutamiento(VistaBase):
             id, sesion_usuario(request).id_usuario, s.validated_data["escalar"], s.validated_data["observacion"]
         )
         return Response(status=204)
-
-
-# --- Migración -----------------------------------------------------------------------------------
-class VistaMigraciones(VistaBase):
-    """CU-MIG-01 fase 1: ``POST /migraciones`` (simulación)."""
-
-    permission_classes = [TieneOperacion("MIGRAR_DATOS")]
-
-    @transaccional
-    def post(self, request):
-        resultado = contenedor().servicio_migracion.migrar_registros_legados(sesion_usuario(request).id_usuario)
-        return Response(asdict(resultado), status=201)
-
-
-class VistaConfirmacionMigracion(VistaBase):
-    """CU-MIG-01 fase 2: ``POST /migraciones/{id}/confirmacion`` -> ``EJECUTADA`` o ``REVERTIDA``."""
-
-    permission_classes = [TieneOperacion("MIGRAR_DATOS")]
-
-    @transaccional
-    def post(self, request, id):
-        estado = contenedor().servicio_migracion.confirmar_migracion(id)
-        return Response({"estado": estado.value})
-
-
-class VistaCancelacionMigracion(VistaBase):
-    """CU-MIG-01: ``POST /migraciones/{id}/cancelacion`` -> ``CANCELADA``."""
-
-    permission_classes = [TieneOperacion("MIGRAR_DATOS")]
-
-    @transaccional
-    def post(self, request, id):
-        contenedor().servicio_migracion.cancelar_migracion(id)
-        return Response({"estado": "CANCELADA"})
 
 
 # --- Contingencia (RT04) -------------------------------------------------------------------------

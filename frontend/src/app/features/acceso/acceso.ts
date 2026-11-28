@@ -28,11 +28,12 @@ export class Acceso {
   /** Solo fuera de producción. */
   protected readonly modoPrueba = !environment.production;
   protected readonly correosPrueba = [
-    'steven@correo.co',
-    'gestion@chibchaweb.co',
-    'soporte@chibchaweb.co',
-    'admin@chibchaweb.co',
-    'nuevo.usuario@correo.co',
+    'mrincon@chibchaweb.co',
+    'jforero@chibchaweb.co',
+    'pcardenas@chibchaweb.co',
+    'laura.mendez@gmail.com',
+    'diego.alarcon@outlook.com',
+    'contacto@hostlatam.co',
   ];
   protected readonly correo = new FormControl('', {
     nonNullable: true,

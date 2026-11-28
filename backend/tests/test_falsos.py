@@ -9,11 +9,9 @@ import pytest
 from chibchaweb.dominio import integraciones, repositorios
 from chibchaweb.dominio._comun import ZONA
 from chibchaweb.dominio.cuentas import Cliente, Direccion, Distribuidor, Empleado, TarjetaCredito
-from chibchaweb.dominio.dominios_web import SolicitudDominio
-from chibchaweb.dominio.errores import ContingenciaActivaError, ErrorDominio, NoEncontradoError
-from chibchaweb.dominio.facturacion import Comision, EstadoPago, Pago
+from chibchaweb.dominio.errores import ContingenciaActivaError, ErrorDominio, NoEncontradoError, ReglaNegocioError
+from chibchaweb.dominio.facturacion import Comision, EstadoPago, Pago, ResultadoRenovacion
 from chibchaweb.dominio.hospedaje import Plataforma, SitioWeb, Suscripcion
-from chibchaweb.dominio.migracion import CreadorPagoLegado, ProcesoMigracion
 from chibchaweb.dominio.soporte import CategoriaTicket, Ticket
 from tests import falsos
 
@@ -21,16 +19,12 @@ PARES = [
     (repositorios.RepositorioUsuario, falsos.RepositorioUsuarioEnMemoria),
     (repositorios.RepositorioSuscripcion, falsos.RepositorioSuscripcionEnMemoria),
     (repositorios.RepositorioComision, falsos.RepositorioComisionEnMemoria),
-    (repositorios.RepositorioSolicitudDominio, falsos.RepositorioSolicitudDominioEnMemoria),
     (repositorios.RepositorioTicket, falsos.RepositorioTicketEnMemoria),
-    (repositorios.RepositorioMigracion, falsos.RepositorioMigracionEnMemoria),
     (repositorios.RepositorioCatalogo, falsos.RepositorioCatalogoEnMemoria),
     (repositorios.UnidadDeTrabajo, falsos.UnidadDeTrabajoEnMemoria),
     (integraciones.ProveedorAutenticacion, falsos.ProveedorAutenticacionFalso),
     (integraciones.ValidadorMedioPago, falsos.ValidadorMedioPagoFalso),
     (integraciones.PasarelaPago, falsos.PasarelaPagoFalsa),
-    (integraciones.RegistradorDominio, falsos.RegistradorDominioFalso),
-    (integraciones.FuenteLegada, falsos.FuenteLegadaFalsa),
 ]
 
 
@@ -49,7 +43,7 @@ def test_falso_implementa_toda_la_interfaz(interfaz, falso):
 def test_hay_un_repositorio_en_memoria_por_interfaz():
     interfaces = {n for n, c in vars(repositorios).items() if inspect.isclass(c) and n.startswith("Repositorio")}
     assert interfaces == {i.__name__ for i, _ in PARES if i.__name__.startswith("Repositorio")}
-    assert len(interfaces) == 7
+    assert len(interfaces) == 5
 
 
 def _cliente(correo="laura@correo.co", visa=None, numero="4242424242424242"):
@@ -68,7 +62,7 @@ def test_repositorio_usuario_en_memoria():
     repo = falsos.RepositorioUsuarioEnMemoria()
     catalogo = falsos.RepositorioCatalogoEnMemoria()
     cliente = _cliente()
-    empleado = Empleado("Sergio", "soporte@chibchaweb.co", "1", "E-1", catalogo.buscar_rol(2))
+    empleado = Empleado("Sergio", "soporte@chibchaweb.co", "1", "E-1", catalogo.buscar_rol(3))
     dist = Distribuidor("Andes", "a@andes.co", "1", "9", "DIS-ANDES1")
     ids = [repo.insertar(u) for u in (cliente, empleado, dist)]
     assert ids == [1, 2, 3] and cliente.id == 1
@@ -132,7 +126,23 @@ def test_repositorio_suscripcion_y_pagos_para_comision():
     repo.restaurar("x")
 
 
-def test_repositorios_comision_solicitud_ticket_migracion():
+def test_repositorio_suscripcion_registra_los_procedimientos_de_la_bd():
+    repo = falsos.RepositorioSuscripcionEnMemoria()
+    repo.contratar_hosting(7, "tienda.chibchaweb.co", "UNIX", 2, 3, "REF-1")
+    assert repo.contrataciones == [(7, "tienda.chibchaweb.co", "UNIX", 2, 3, "REF-1")]
+    with pytest.raises(ReglaNegocioError):  # referencia None = cobro rechazado
+        repo.contratar_hosting(7, "otra.chibchaweb.co", "UNIX", 2, 3, None)
+    assert repo.registrar_renovacion(1, "REF", date(2026, 11, 28)) is ResultadoRenovacion.EXITOSO
+    assert repo.registrar_renovacion(2, None, date(2026, 11, 28)) is ResultadoRenovacion.FALLIDO
+    repo.resultados_renovacion[3] = ResultadoRenovacion.TARJETA_VENCIDA
+    assert repo.registrar_renovacion(3, None, date(2026, 11, 28)) is ResultadoRenovacion.TARJETA_VENCIDA
+    repo.renovaciones_con_error.add(4)
+    with pytest.raises(ReglaNegocioError):
+        repo.registrar_renovacion(4, "REF", date(2026, 11, 28))
+    assert [r[0] for r in repo.renovaciones] == [1, 2, 3]
+
+
+def test_repositorios_comision_ticket():
     catalogo = falsos.RepositorioCatalogoEnMemoria()
     dist = Distribuidor("Andes", "a@andes.co", "1", "9", "DIS-ANDES1", id=1)
     comisiones = falsos.RepositorioComisionEnMemoria()
@@ -143,17 +153,16 @@ def test_repositorios_comision_solicitud_ticket_migracion():
     assert comisiones.buscar_por_id(1) is comision and comisiones.buscar_por_filtro("andes") == [comision]
     assert comisiones.cheques_registrados == [1]
     comisiones.restaurar("x")
+    assert comisiones.listar_por_mes(date(2026, 11, 1)) == [comision] and comisiones.listar_por_mes(None) == [comision]
+    assert comisiones.listar_por_mes(date(2026, 10, 1)) == []
+    assert comisiones.listar_por_distribuidor(1) == [comision] and comisiones.listar_por_distribuidor(2) == []
+    comisiones.liquidadas_por_mes = 3
+    assert comisiones.calcular_mes(date(2026, 10, 1)) == 3
+    with pytest.raises(ReglaNegocioError):
+        comisiones.calcular_mes(date(2026, 10, 1))
 
     cliente = _cliente()
     cliente.id = 7
-    solicitudes = falsos.RepositorioSolicitudDominioEnMemoria()
-    solicitud = SolicitudDominio("tienda", ".co", cliente)
-    solicitudes.insertar(solicitud)
-    solicitudes.actualizar(solicitud)
-    assert solicitudes.buscar_por_id(1) is solicitud and solicitudes.buscar_por_solicitante(7) == [solicitud]
-    assert solicitudes.buscar_por_filtro("tienda.co") == [solicitud]
-    solicitudes.restaurar("x")
-
     tickets = falsos.RepositorioTicketEnMemoria()
     ticket = Ticket("caído", CategoriaTicket.RENDIMIENTO, cliente, catalogo.buscar_nivel_inicial())
     tickets.insertar(ticket)
@@ -161,19 +170,18 @@ def test_repositorios_comision_solicitud_ticket_migracion():
     assert tickets.buscar_por_id(1) is ticket and tickets.buscar_abiertos() == [ticket]
     assert tickets.buscar_creados_el(ticket.fecha_creacion.date()) == [ticket]
     assert tickets.buscar_por_reportante(7) == [ticket] and tickets.buscar_por_filtro("caído") == [ticket]
-
-    migraciones = falsos.RepositorioMigracionEnMemoria()
-    empleado = Empleado("Ana", "admin@chibchaweb.co", "1", "E-3", catalogo.buscar_rol(3))
-    proceso = ProcesoMigracion(empleado, [CreadorPagoLegado()])
-    migraciones.insertar(proceso)
-    migraciones.actualizar(proceso)
-    assert migraciones.buscar_por_id(1) is proceso and migraciones.buscar_por_filtro("CREADA") == [proceso]
+    assert tickets.buscar_bandeja(1) == [ticket] and tickets.buscar_bandeja(2) == []
+    tickets.escalar(1, 8, "motivo")
+    assert tickets.escalamientos == [(1, 8, "motivo")]
+    tickets.escalar_falla_con = ReglaNegocioError("último nivel")
+    with pytest.raises(ReglaNegocioError):
+        tickets.escalar(1, 8, "otra vez")
 
 
 def test_repositorio_catalogo_en_memoria():
     catalogo = falsos.RepositorioCatalogoEnMemoria()
     assert len(catalogo.listar_paquetes()) == 3 and len(catalogo.listar_planes()) == 4
-    assert len(catalogo.listar_roles()) == 3 and catalogo.buscar_rol(2).nombre == "Soporte"
+    assert len(catalogo.listar_roles()) == 5 and catalogo.buscar_rol(3).nombre == "Soporte"
     assert catalogo.buscar_plan(3).nombre == "Semestral" and catalogo.buscar_franquicia("visa").nombre == "VISA"
     inicial = catalogo.buscar_nivel_inicial()
     gestion = catalogo.buscar_nivel_siguiente(inicial)
@@ -212,12 +220,3 @@ def test_adaptadores_falsos_d05_d06():
     referencia = pasarela.cobrar(_cliente().medio_pago, Decimal("54.00"))
     assert referencia.startswith("REF-") and len(referencia) == 12
     assert pasarela.cobrar(_cliente(numero="4000000000000341").medio_pago, Decimal("1")) == ""
-
-    registrador = falsos.RegistradorDominioFalso()
-    registrador.enviar("<dominio>tienda</dominio>")
-    with pytest.raises(ConnectionError):
-        registrador.enviar("<dominio>rechazo</dominio>")
-    assert registrador.enviados == ["<dominio>tienda</dominio>"]
-
-    fuente = falsos.FuenteLegadaFalsa(["PAGO|P-1,L-1,1,2026-01-01,R"])
-    assert fuente.leer_registros() == ["PAGO|P-1,L-1,1,2026-01-01,R"]

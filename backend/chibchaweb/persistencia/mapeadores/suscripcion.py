@@ -10,7 +10,7 @@ from django.db.models import Q
 
 from chibchaweb.dominio.cuentas import Distribuidor
 from chibchaweb.dominio.errores import NoEncontradoError, ValidacionError
-from chibchaweb.dominio.facturacion import Pago
+from chibchaweb.dominio.facturacion import Pago, ResultadoRenovacion
 from chibchaweb.dominio.hospedaje import SitioWeb, Suscripcion
 from chibchaweb.dominio.repositorios import RepositorioSuscripcion
 from chibchaweb.dominio.respaldo import GestorContingencia
@@ -25,8 +25,10 @@ from chibchaweb.persistencia.mapeadores.base import (
     con_contingencia,
     de_json,
     iso,
+    llamar_procedimiento,
     rango_de_fechas,
     traducir_fallas_de_lectura,
+    traducir_regla_bd,
     traducir_restauracion,
     traducir_unico,
 )
@@ -113,10 +115,27 @@ class MapeadorSuscripcion(Mapeador[Suscripcion], RepositorioSuscripcion):
         respaldo = a_json(datos)
 
         def accion() -> None:
-            self._escribir_pago(datos)
+            traducir_regla_bd(lambda: self._escribir_pago(datos))  # trigger RN-12
 
         con_contingencia(self._gestor, "Suscripcion.registrar_pago", lambda: respaldo, accion)
         pago.id = datos["pago"]["id"]
+
+    def contratar_hosting(
+        self, id_cliente: int, subdominio: str, plataforma: str, id_paquete: int, id_plan: int, referencia: str | None
+    ) -> None:
+        """RF-07: la BD valida, crea el sitio, la suscripción y el primer pago, todo o nada (``CALL``)."""
+        llamar_procedimiento(
+            "CALL pr_contratar_hosting(%s, %s, %s, %s, %s, %s)",
+            [id_cliente, subdominio, plataforma, id_paquete, id_plan, referencia],
+        )
+
+    def registrar_renovacion(self, id_suscripcion: int, referencia: str | None, fecha: date) -> ResultadoRenovacion:
+        """RF-08: ``CALL pr_registrar_renovacion`` en su propia transacción; devuelve ``EXITOSO``, ``FALLIDO`` o
+        ``TARJETA_VENCIDA``."""
+        fila = llamar_procedimiento(
+            "CALL pr_registrar_renovacion(%s, %s, %s, NULL)", [id_suscripcion, referencia, fecha]
+        )
+        return ResultadoRenovacion(fila[0] if fila else "")
 
     def buscar_pagos_para_comision(self, distribuidor: Distribuidor, inicio: date, fin: date) -> list[Pago]:
         desde, hasta = rango_de_fechas(inicio, fin)

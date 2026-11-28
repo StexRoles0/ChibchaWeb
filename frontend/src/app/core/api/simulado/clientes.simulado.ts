@@ -12,6 +12,7 @@ import {
 import { distribuidorActivoPorCodigo } from './gestion.estado';
 import { ErrorSim, ManejadorSim, validacion } from './tipos';
 import { fijarUsuarioSimulado } from './sesiones';
+import { guardar, leer } from './almacen';
 import {
   calcularMonto,
   centavosADecimal,
@@ -220,7 +221,71 @@ function exigirCliente(): ClienteSim {
   return c;
 }
 
+/** Suscripciones adicionales contratadas con `POST /clientes/me/suscripciones` (RF-07). */
+export interface SuscripcionSim {
+  id: number;
+  correo: string;
+  sitio: string;
+  plataforma: 'WINDOWS' | 'UNIX';
+  idPaquete: number;
+  idPlan: number;
+}
+
+export const suscripcionesExtra = (): SuscripcionSim[] =>
+  leer<SuscripcionSim[]>('suscripciones', []);
+
+/** `pr_contratar_hosting` simulado: las validaciones terminan en 422 REGLA_NEGOCIO con el mensaje de la BD. */
+function contratarSim(
+  c: ClienteSim,
+  d: Partial<{ sitio: unknown; plataforma: unknown; idPaquete: unknown; idPlan: unknown }>,
+) {
+  const sitio = typeof d.sitio === 'string' ? d.sitio.trim().toLowerCase() : '';
+  if (!sitio || sitio.length > 63 || !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(sitio)) {
+    throw validacion('sitio', 'El nombre del sitio no es válido.');
+  }
+  if (d.plataforma !== 'WINDOWS' && d.plataforma !== 'UNIX') {
+    throw validacion('plataforma', 'La plataforma debe ser Windows o Unix.');
+  }
+  if (!PAQUETES_SIM.some((p) => p.id === d.idPaquete))
+    throw validacion('idPaquete', 'El paquete no existe.');
+  if (!PLANES_SIM.some((p) => p.id === d.idPlan)) throw validacion('idPlan', 'El plan no existe.');
+  const regla = (mensaje: string) => new ErrorSim(422, { codigo: 'REGLA_NEGOCIO', mensaje });
+  const subdominio = `${sitio}.${DOMINIO_BASE}`;
+  const usado =
+    ['www', 'admin', 'correo', 'ocupado'].includes(sitio) ||
+    Object.values(clientes()).some((x) => x.activo && x.sitio === sitio) ||
+    suscripcionesExtra().some((x) => x.sitio === sitio);
+  if (usado) throw regla(`El subdominio ${subdominio} ya está en uso`);
+  const m = /^(\d{4})-(\d{2})/.exec(c.vencimiento);
+  const hoy = new Date();
+  if (
+    m &&
+    (Number(m[1]) < hoy.getFullYear() ||
+      (Number(m[1]) === hoy.getFullYear() && Number(m[2]) < hoy.getMonth() + 1))
+  ) {
+    throw regla('La tarjeta del cliente está vencida');
+  }
+  if (sitio === 'rechazado') throw regla('La franquicia rechazó el cobro');
+  const lista = suscripcionesExtra();
+  guardar('suscripciones', [
+    ...lista,
+    {
+      id: Math.max(1000, ...lista.map((x) => x.id)) + 1,
+      correo: c.correo,
+      sitio,
+      plataforma: d.plataforma,
+      idPaquete: d.idPaquete as number,
+      idPlan: d.idPlan as number,
+    },
+  ]);
+  return subdominio;
+}
+
 export const clientesSimulado: ManejadorSim = (p) => {
+  if (p.metodo === 'POST' && p.ruta === '/clientes/me/suscripciones') {
+    const c = exigirCliente();
+    return { estado: 201, cuerpo: { subdominio: contratarSim(c, (p.cuerpo ?? {}) as never) } };
+  }
   if (p.ruta !== '/clientes/me') return undefined;
   const c = exigirCliente();
 
@@ -232,7 +297,19 @@ export const clientesSimulado: ManejadorSim = (p) => {
     const nuevo = { ...c };
     if (categoria === 'PERSONAL') {
       validarPersonal(d, c.sitio);
+      const correo = (d.correo ?? c.correo).trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(correo)) {
+        throw validacion('correo', 'El correo no es válido.');
+      }
+      if (correo !== c.correo && clientes()[correo]) {
+        throw new ErrorSim(409, {
+          codigo: 'DUPLICADO',
+          campo: 'correo',
+          mensaje: 'Ese correo ya está registrado.',
+        });
+      }
       Object.assign(nuevo, {
+        correo,
         nombre: d.nombre!.trim(),
         telefono: d.telefono!.trim(),
         lineaResidencia: d.lineaResidencia!.trim(),
@@ -262,6 +339,11 @@ export const clientesSimulado: ManejadorSim = (p) => {
       });
     } else {
       throw new ErrorSim(400, { codigo: 'SOLICITUD_INVALIDA', mensaje: 'Categoría desconocida.' });
+    }
+    if (nuevo.correo !== c.correo) {
+      // El correo es la llave del modo simulado: se desactiva la entrada anterior.
+      guardarCliente({ ...c, activo: false });
+      guardar('correo', nuevo.correo);
     }
     guardarCliente(nuevo);
     return { estado: 204 };

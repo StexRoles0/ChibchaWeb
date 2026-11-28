@@ -22,7 +22,7 @@ def test_rn15_crear_distribuidor_genera_codigo_con_formato(distribuidores, usuar
     d = usuarios.buscar_por_id(id)
     assert isinstance(d, Distribuidor) and d.activo and d.correo == "contacto@surdigital.co"
     assert re.fullmatch(r"DIS-[A-Z0-9]{6}", d.codigo)
-    assert d.cuenta is None and d.es_autenticable() is False
+    assert d.cuenta is None and d.es_autenticable() is True  # RF-11: inicia sesión en su portal
 
 
 def test_rn15_el_codigo_es_unico_aunque_el_generador_choque(distribuidores, usuarios, distribuidor, monkeypatch):

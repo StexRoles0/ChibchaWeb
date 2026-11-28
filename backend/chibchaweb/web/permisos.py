@@ -41,6 +41,26 @@ class TieneOperacion(BasePermission):
         return request.user is not None and request.user.permite(self.operacion)
 
 
+class TieneAlgunaOperacion(BasePermission):
+    """La sesión trae al menos una de las operaciones pedidas. Se usa como ``TieneAlgunaOperacion("A", "B")``."""
+
+    def __init__(self, *operaciones: str):
+        self.operaciones = operaciones
+
+    def __call__(self):  # DRF instancia cada elemento de ``permission_classes`` llamándolo
+        return self
+
+    def has_permission(self, request, view):
+        return request.user is not None and any(request.user.permite(o) for o in self.operaciones)
+
+
+class EsDistribuidor(BasePermission):
+    """Sesión de distribuidor (RF-11): entra con ``tipoUsuario = 'DISTRIBUIDOR'`` y sin operaciones."""
+
+    def has_permission(self, request, view):
+        return request.user is not None and request.user.tipo_usuario == "DISTRIBUIDOR"
+
+
 class TieneOperacionDeConsulta(BasePermission):
     """CON-01/02: CLIENTE, EMPLEADO y DISTRIBUIDOR piden CONSULTAR_REGISTROS; TICKET pide ATENDER_TICKETS."""
 

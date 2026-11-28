@@ -12,7 +12,6 @@ import { DetalleDTO, ResumenDTO } from '../../core/api/dto';
 import { SoporteApi } from '../../core/api/soporte.api';
 import { USUARIOS_SIMULADOS } from '../../core/api/simulado/sesiones';
 import { SesionStore } from '../../core/auth/sesion.store';
-import { hoyIso } from '../../shared/formato';
 import { Bandeja } from './bandeja';
 import { ReportarNovedad } from './reportar';
 import { SOPORTE_ROUTES, bandejaMatcher } from './soporte.routes';
@@ -144,7 +143,7 @@ describe('M-10 Reportar una novedad', () => {
     expect(el(f).querySelector('#idSitio')).toBeNull();
     expect(sitiosSpy).not.toHaveBeenCalled();
     expect(el(f).textContent).toContain('Todavía no has reportado ninguna novedad.');
-    expect(el(f).querySelector('.migas a')?.getAttribute('href')).toBe('/gestion');
+    expect(el(f).querySelector('.migas a')?.getAttribute('href')).toBe('/gestion/comisiones');
   });
 
   it('exige la descripción, envía idSitio numérico, confirma y recarga la tabla', async () => {
@@ -229,12 +228,12 @@ describe('M-17 Bandeja de tickets', () => {
     return { f, router };
   }
 
-  it('pide la bandeja de hoy y la lista con tipo, nivel y estado; sin selección invita a elegir', async () => {
-    const diarios = vi.fn(() => of(LISTA));
-    const { f } = await montar({ diarios });
-    expect(diarios).toHaveBeenCalledWith(hoyIso());
-    expect(el(f).textContent).toContain('Tickets del día');
-    expect(el(f).textContent).toContain('Creados hoy y abiertos de días anteriores');
+  it('pide la bandeja del nivel 1 y la lista con tipo, nivel y estado; sin selección invita a elegir', async () => {
+    const bandeja = vi.fn(() => of(LISTA));
+    const { f } = await montar({ bandeja });
+    expect(bandeja).toHaveBeenCalledWith(1);
+    expect(el(f).textContent).toContain('Bandeja de tickets');
+    expect(el(f).textContent).toContain('del más antiguo al más reciente');
     const filas = Array.from(el(f).querySelectorAll('tbody tr'));
     expect(filas.length).toBe(3);
     expect(filas[1].textContent).toMatch(/#1038.*Base de datos.*Gestión.*Escalado/);
@@ -242,11 +241,11 @@ describe('M-17 Bandeja de tickets', () => {
   });
 
   it('lista vacía y error de carga con Reintentar', async () => {
-    const { f } = await montar({ diarios: () => of([]) });
-    expect(el(f).textContent).toContain('No hay tickets para esta fecha.');
+    const { f } = await montar({ bandeja: () => of([]) });
+    expect(el(f).textContent).toContain('No hay tickets en este nivel.');
     let falla = true;
     const { f: g } = await montar({
-      diarios: () => (falla ? throwError(() => ({ mensaje: 'Sin conexión.' })) : of(LISTA)),
+      bandeja: () => (falla ? throwError(() => ({ mensaje: 'Sin conexión.' })) : of(LISTA)),
     });
     expect(el(g).querySelector('.aviso.error')?.textContent).toContain('Sin conexión.');
     falla = false;
@@ -255,24 +254,30 @@ describe('M-17 Bandeja de tickets', () => {
     expect(el(g).querySelectorAll('tbody tr').length).toBe(3);
   });
 
-  it('cambiar la fecha vuelve a pedir la bandeja de ese día', async () => {
-    const diarios = vi.fn(() => of(LISTA));
-    const { f } = await montar({ diarios });
-    escribir(el(f).querySelector<HTMLInputElement>('#fecha')!, '2026-11-01');
+  it('las pestañas Nivel 1, 2 y 3 vuelven a pedir la bandeja de ese nivel', async () => {
+    const bandeja = vi.fn(() => of(LISTA));
+    const { f } = await montar({ bandeja });
+    const pestanas = Array.from(el(f).querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+    expect(pestanas.map((t) => t.textContent?.trim())).toEqual(['Nivel 1', 'Nivel 2', 'Nivel 3']);
+    expect(pestanas[0].getAttribute('aria-selected')).toBe('true');
+    pestanas[2].click();
     await f.whenStable();
-    expect(diarios).toHaveBeenLastCalledWith('2026-11-01');
-    expect(el(f).textContent).toContain('domingo 1 de noviembre de 2026');
+    expect(bandeja).toHaveBeenLastCalledWith(3);
+    expect(el(f).querySelector('[role="tab"][aria-selected="true"]')?.textContent).toContain(
+      'Nivel 3',
+    );
+    expect(el(f).textContent).toContain('del nivel 3');
   });
 
   it('elegir una fila navega a /soporte/tickets/:id', async () => {
-    const { f, router } = await montar({ diarios: () => of(LISTA) });
+    const { f, router } = await montar({ bandeja: () => of(LISTA) });
     (el(f).querySelectorAll('tbody tr')[1] as HTMLElement).click();
     expect(router.navigate).toHaveBeenCalledWith(['/soporte/tickets', 1038]);
   });
 
   it('con :id carga el detalle: datos, movimientos, observación y botón con el nivel siguiente', async () => {
     const d = detalle(1042, 'ABIERTO', 'Soporte');
-    const { f } = await montar({ diarios: () => of(LISTA), detalle: () => of(d) }, '1042');
+    const { f } = await montar({ bandeja: () => of(LISTA), detalle: () => of(d) }, '1042');
     const t = el(f).textContent!;
     expect(t).toContain('Ticket #1042');
     expect(t).toContain('Abierto · Nivel Soporte');
@@ -289,7 +294,7 @@ describe('M-17 Bandeja de tickets', () => {
     const d = detalle(1029, 'ESCALADO', 'Desarrollo', [
       'movimiento: 2026-11-15 09:10|Gabriela Gestión|ESCALADO|Desarrollo|Caché saturada',
     ]);
-    const { f } = await montar({ diarios: () => of(LISTA), detalle: () => of(d) }, '1029');
+    const { f } = await montar({ bandeja: () => of(LISTA), detalle: () => of(d) }, '1029');
     expect(boton(el(f), 'Escalar de nivel').disabled).toBe(true);
     expect(boton(el(f), 'Marcar resuelto').disabled).toBe(false);
     expect(el(f).textContent).toContain('último nivel de servicio');
@@ -298,7 +303,7 @@ describe('M-17 Bandeja de tickets', () => {
 
   it('un ticket resuelto no ofrece acciones', async () => {
     const d = detalle(1020, 'RESUELTO', 'Soporte');
-    const { f } = await montar({ diarios: () => of(LISTA), detalle: () => of(d) }, '1020');
+    const { f } = await montar({ bandeja: () => of(LISTA), detalle: () => of(d) }, '1020');
     expect(el(f).textContent).toContain('ya está resuelto');
     expect(el(f).querySelector('#observacion')).toBeNull();
     expect(boton(el(f), 'Escalar')).toBeUndefined();
@@ -307,7 +312,7 @@ describe('M-17 Bandeja de tickets', () => {
   it('la observación es obligatoria: sin ella no se llama al servicio', async () => {
     const enrutar = vi.fn(() => of(undefined));
     const d = detalle(1042, 'ABIERTO', 'Soporte');
-    const { f } = await montar({ diarios: () => of(LISTA), detalle: () => of(d), enrutar }, '1042');
+    const { f } = await montar({ bandeja: () => of(LISTA), detalle: () => of(d), enrutar }, '1042');
     boton(el(f), 'Escalar a Gestión').click();
     await f.whenStable();
     expect(el(f).querySelector('#observacion-error')?.textContent).toContain('obligatorio');
@@ -316,18 +321,18 @@ describe('M-17 Bandeja de tickets', () => {
 
   it('Escalar manda escalar=true con la observación y refresca detalle y lista', async () => {
     const enrutar = vi.fn(() => of(undefined));
-    const diarios = vi.fn(() => of(LISTA));
+    const bandeja = vi.fn(() => of(LISTA));
     const detalleFn = vi
       .fn()
       .mockReturnValueOnce(of(detalle(1042, 'ABIERTO', 'Soporte')))
       .mockReturnValue(of(detalle(1042, 'ESCALADO', 'Gestión')));
-    const { f } = await montar({ diarios, detalle: detalleFn, enrutar }, '1042');
+    const { f } = await montar({ bandeja, detalle: detalleFn, enrutar }, '1042');
     escribir(el(f).querySelector<HTMLTextAreaElement>('#observacion')!, ' Revisar caché ');
     boton(el(f), 'Escalar a Gestión').click();
     await f.whenStable();
     await f.whenStable();
     expect(enrutar).toHaveBeenCalledWith(1042, { escalar: true, observacion: 'Revisar caché' });
-    expect(diarios).toHaveBeenCalledTimes(2);
+    expect(bandeja).toHaveBeenCalledTimes(2);
     expect(detalleFn).toHaveBeenCalledTimes(2);
     expect(el(f).querySelector('.aviso.exito')?.textContent).toContain('escalado a Gestión');
     expect(el(f).textContent).toContain('Escalado · Nivel Gestión');
@@ -336,7 +341,7 @@ describe('M-17 Bandeja de tickets', () => {
   it('Marcar resuelto manda escalar=false', async () => {
     const enrutar = vi.fn(() => of(undefined));
     const d = detalle(1042, 'ABIERTO', 'Soporte');
-    const { f } = await montar({ diarios: () => of(LISTA), detalle: () => of(d), enrutar }, '1042');
+    const { f } = await montar({ bandeja: () => of(LISTA), detalle: () => of(d), enrutar }, '1042');
     escribir(el(f).querySelector<HTMLTextAreaElement>('#observacion')!, 'Resuelto con reinicio');
     boton(el(f), 'Marcar resuelto').click();
     await f.whenStable();
@@ -359,7 +364,7 @@ describe('M-17 Bandeja de tickets', () => {
       .fn()
       .mockReturnValueOnce(of(detalle(1042, 'ABIERTO', 'Soporte')))
       .mockReturnValue(of(detalle(1042, 'RESUELTO', 'Soporte')));
-    const { f } = await montar({ diarios: () => of(LISTA), detalle: detalleFn, enrutar }, '1042');
+    const { f } = await montar({ bandeja: () => of(LISTA), detalle: detalleFn, enrutar }, '1042');
     escribir(el(f).querySelector<HTMLTextAreaElement>('#observacion')!, 'Escalar');
     boton(el(f), 'Escalar a Gestión').click();
     await f.whenStable();
@@ -369,11 +374,25 @@ describe('M-17 Bandeja de tickets', () => {
     expect(el(f).querySelector('#observacion')).toBeNull();
   });
 
+  it('422 REGLA_NEGOCIO muestra el mensaje de la base de datos tal cual', async () => {
+    const mensaje = 'El ticket ya se encuentra en el último nivel de servicio';
+    const enrutar = vi.fn(() =>
+      throwError(() => ({ estado: 422, codigo: 'REGLA_NEGOCIO', mensaje })),
+    );
+    const d = detalle(1042, 'ABIERTO', 'Soporte');
+    const { f } = await montar({ bandeja: () => of(LISTA), detalle: () => of(d), enrutar }, '1042');
+    escribir(el(f).querySelector<HTMLTextAreaElement>('#observacion')!, 'Escalar');
+    boton(el(f), 'Escalar a Gestión').click();
+    await f.whenStable();
+    await f.whenStable();
+    expect(el(f).querySelector('.aviso.error')?.textContent).toContain(mensaje);
+  });
+
   it('422 de observación va bajo el campo y 404 del detalle muestra el aviso', async () => {
     const d = detalle(1042, 'ABIERTO', 'Soporte');
     const { f } = await montar(
       {
-        diarios: () => of(LISTA),
+        bandeja: () => of(LISTA),
         detalle: () => of(d),
         enrutar: () =>
           throwError(() => ({
@@ -392,7 +411,7 @@ describe('M-17 Bandeja de tickets', () => {
 
     const { f: g } = await montar(
       {
-        diarios: () => of(LISTA),
+        bandeja: () => of(LISTA),
         detalle: () =>
           throwError(() => ({
             estado: 404,

@@ -64,3 +64,30 @@ export function fechaHoraCorta(iso: string, ahora = new Date()): string {
   const dia = hoyIso(d);
   return dia === hoyIso(ahora) ? `Hoy, ${hora}` : `${fechaCorta(dia)}, ${hora}`;
 }
+
+const MESES_LARGOS = [
+  'enero',
+  'febrero',
+  'marzo',
+  'abril',
+  'mayo',
+  'junio',
+  'julio',
+  'agosto',
+  'septiembre',
+  'octubre',
+  'noviembre',
+  'diciembre',
+];
+
+/** "2026-10" → "octubre 2026" */
+export function mesLegible(mes: string): string {
+  const m = /^(\d{4})-(\d{2})$/.exec(mes);
+  return m ? `${MESES_LARGOS[Number(m[2]) - 1] ?? m[2]} ${m[1]}` : mes;
+}
+
+/** "0.10" → "10 %"; "0.125" → "12.5 %" (sin float en el texto mostrado más allá de la conversión). */
+export function porcentajeDecimal(valor: string): string {
+  const n = Math.round(Number(valor) * 10000) / 100;
+  return Number.isNaN(n) ? valor : `${n} %`;
+}

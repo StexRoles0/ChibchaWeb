@@ -119,9 +119,9 @@ def test_un_error_de_bd_no_previsto_es_500_json_generico_sin_detalles(error, cap
     assert "secreta_check" not in str(respuesta.data) and "secreta_check" in caplog.text  # solo en el log
 
 
-def test_un_integrity_error_en_una_vista_responde_500_json(gestion):
+def test_un_integrity_error_en_una_vista_responde_500_json(admin):
     from django.db import IntegrityError
 
     with mock.patch.object(contenedor().usuarios, "buscar_empleados", side_effect=IntegrityError("x_check")):
-        r = gestion.get(f"{BASE}/empleados")
+        r = admin.get(f"{BASE}/empleados")
     assert r.status_code == 500 and r.json()["codigo"] == "ERROR_INTERNO" and "x_check" not in r.content.decode()

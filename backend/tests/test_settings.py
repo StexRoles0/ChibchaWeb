@@ -99,3 +99,9 @@ def test_con_debug_los_valores_por_defecto_son_de_desarrollo(monkeypatch):
     assert ajustes["SECRET_KEY"] == CLAVE_DJANGO_DEV
     assert ajustes["SESSION_COOKIE_SECURE"] is False
     assert ajustes["CSRF_COOKIE_SECURE"] is False
+
+
+def test_la_clave_pgp_tiene_un_valor_por_defecto_de_desarrollo_y_se_lee_del_entorno(monkeypatch):
+    monkeypatch.delenv("CLAVE_PGP", raising=False)
+    assert cargar(monkeypatch, DJANGO_DEBUG="True")["CLAVE_PGP"] == "chibcha-demo-2026"
+    assert cargar(monkeypatch, DJANGO_DEBUG="True", CLAVE_PGP="otra-clave")["CLAVE_PGP"] == "otra-clave"

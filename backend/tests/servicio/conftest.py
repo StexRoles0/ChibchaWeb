@@ -1,16 +1,12 @@
 """Fixtures del servicio: servicios armados con repositorios en memoria y adaptadores falsos."""
 
-import copy
 from datetime import date
 
 import pytest
 
 from chibchaweb.dominio.cuentas import Cliente, Direccion, Distribuidor, Empleado, TarjetaCredito
-from chibchaweb.dominio.dominios_web import ConstructorXML
-from chibchaweb.dominio.facturacion import CategoriaBasica, CategoriaPremium
 from chibchaweb.dominio.hospedaje import Plataforma, SitioWeb, Suscripcion
 from chibchaweb.dominio.integraciones import IdentidadExterna
-from chibchaweb.dominio.migracion import CreadorClienteLegado, CreadorHostingLegado, CreadorPagoLegado
 from chibchaweb.dominio.respaldo import (
     ArchivoPlano,
     CifradoAES,
@@ -27,21 +23,15 @@ from chibchaweb.servicio.servicios import (
     ServicioConsultas,
     ServicioContingencia,
     ServicioDistribuidores,
-    ServicioDominios,
     ServicioEmpleados,
     ServicioFacturacion,
-    ServicioMigracion,
     ServicioSoporte,
 )
 from tests.falsos import (
-    FuenteLegadaFalsa,
     PasarelaPagoFalsa,
     ProveedorAutenticacionFalso,
-    RegistradorDominioFalso,
     RepositorioCatalogoEnMemoria,
     RepositorioComisionEnMemoria,
-    RepositorioMigracionEnMemoria,
-    RepositorioSolicitudDominioEnMemoria,
     RepositorioSuscripcionEnMemoria,
     RepositorioTicketEnMemoria,
     RepositorioUsuarioEnMemoria,
@@ -76,13 +66,18 @@ def validador():
 
 
 @pytest.fixture
-def acceso(usuarios, suscripciones, catalogo, validador):
-    return ServicioAcceso(ProveedorAutenticacionFalso(), validador, usuarios, catalogo, suscripciones)
+def pasarela():
+    return PasarelaPagoFalsa()
 
 
 @pytest.fixture
-def clientes(usuarios, suscripciones, catalogo, validador):
-    return ServicioClientes(validador, usuarios, catalogo, suscripciones)
+def acceso(usuarios, suscripciones, catalogo, validador, pasarela):
+    return ServicioAcceso(ProveedorAutenticacionFalso(), validador, pasarela, usuarios, catalogo, suscripciones)
+
+
+@pytest.fixture
+def clientes(usuarios, suscripciones, catalogo, validador, pasarela):
+    return ServicioClientes(validador, pasarela, usuarios, catalogo, suscripciones)
 
 
 @pytest.fixture
@@ -98,21 +93,6 @@ def empleados(usuarios, catalogo):
 @pytest.fixture
 def distribuidores(usuarios):
     return ServicioDistribuidores(usuarios)
-
-
-@pytest.fixture
-def solicitudes():
-    return RepositorioSolicitudDominioEnMemoria()
-
-
-@pytest.fixture
-def registrador():
-    return RegistradorDominioFalso()
-
-
-@pytest.fixture
-def dominios(registrador, solicitudes, usuarios):
-    return ServicioDominios(ConstructorXML(), registrador, solicitudes, usuarios)
 
 
 @pytest.fixture
@@ -152,9 +132,14 @@ def datos_registro():
 
 
 @pytest.fixture
-def cliente_registrado(acceso, usuarios, datos_registro):
+def cliente_registrado(acceso, usuarios, suscripciones, datos_registro):
+    """Cliente recién registrado. ``pr_contratar_hosting`` (que el repositorio en memoria solo anota) crearía su
+    suscripción: aquí se guarda a mano para que las pruebas del perfil la encuentren con sus ids."""
     id = acceso.registrarse(datos_registro())
-    return usuarios.buscar_por_id(id)
+    cliente = usuarios.buscar_por_id(id)
+    for suscripcion in cliente.suscripciones:
+        suscripciones.insertar(suscripcion)
+    return cliente
 
 
 @pytest.fixture
@@ -172,14 +157,14 @@ def datos_pago():
 
 @pytest.fixture
 def empleado_soporte(usuarios, catalogo):
-    e = Empleado("Sergio Soporte", "soporte@chibchaweb.co", "3002223344", "E-1002", catalogo.buscar_rol(2))
+    e = Empleado("Sergio Soporte", "soporte@chibchaweb.co", "3002223344", "E-1002", catalogo.buscar_rol(3))
     usuarios.insertar(e)
     return e
 
 
 @pytest.fixture
 def empleado_gestion(usuarios, catalogo):
-    e = Empleado("Gabriela Gestión", "gestion@chibchaweb.co", "3001112233", "E-1001", catalogo.buscar_rol(1))
+    e = Empleado("Gabriela Gestión", "gestion@chibchaweb.co", "3001112233", "E-1001", catalogo.buscar_rol(2))
     usuarios.insertar(e)
     return e
 
@@ -205,7 +190,7 @@ def cliente_suelto(usuarios, suscripciones, catalogo):
     c.vincular_cuenta(IdentidadExterna("dev|pedro@correo.co", "Pedro", "pedro@correo.co", True))
     s = Suscripcion(
         c,
-        SitioWeb("pedro.chibchaweb.com", Plataforma.WINDOWS),
+        SitioWeb("pedro.chibchaweb.co", Plataforma.WINDOWS),
         catalogo.buscar_paquete(1),
         catalogo.buscar_plan(1),
         date(2026, 1, 1),
@@ -216,12 +201,7 @@ def cliente_suelto(usuarios, suscripciones, catalogo):
     return c
 
 
-# --- lote 3: FAC, COM, MIG y RT04 ----------------------------------------------------------------
-@pytest.fixture
-def pasarela():
-    return PasarelaPagoFalsa()
-
-
+# --- FAC, COM y RT04 -----------------------------------------------------------------------------
 @pytest.fixture
 def facturacion(pasarela, suscripciones):
     return ServicioFacturacion(pasarela, suscripciones)
@@ -233,8 +213,8 @@ def comisiones():
 
 
 @pytest.fixture
-def servicio_comisiones(comisiones, usuarios, suscripciones):
-    return ServicioComisiones([CategoriaBasica(), CategoriaPremium()], comisiones, usuarios, suscripciones)
+def servicio_comisiones(comisiones):
+    return ServicioComisiones(comisiones)
 
 
 @pytest.fixture
@@ -264,7 +244,7 @@ def nuevo_cliente_con_suscripcion(usuarios, suscripciones, catalogo):
             distribuidor.agregar_referido(c)
         s = Suscripcion(
             c,
-            SitioWeb(sitio or f"{correo.split('@')[0]}.chibchaweb.com", Plataforma.UNIX),
+            SitioWeb(sitio or f"{correo.split('@')[0]}.chibchaweb.co", Plataforma.UNIX),
             catalogo.buscar_paquete(paquete),
             catalogo.buscar_plan(plan),
             date(2026, 6, 1),
@@ -279,48 +259,8 @@ def nuevo_cliente_con_suscripcion(usuarios, suscripciones, catalogo):
 
 
 @pytest.fixture
-def fuente():
-    return FuenteLegadaFalsa()
-
-
-@pytest.fixture
-def creadores(catalogo):
-    return [
-        CreadorClienteLegado(catalogo.listar_franquicias()),
-        CreadorHostingLegado(catalogo.listar_paquetes(), catalogo.listar_planes()),
-        CreadorPagoLegado(),
-    ]
-
-
-class _MigracionesQueCopian(RepositorioMigracionEnMemoria):
-    """Como un mapeador real: lo guardado y lo que se carga son objetos distintos del que se está usando."""
-
-    def insertar(self, objeto):
-        id = super().insertar(objeto)
-        self.objetos[id] = copy.deepcopy(objeto)
-        return id
-
-    def actualizar(self, objeto):
-        super().actualizar(objeto)
-        self.objetos[objeto.id] = copy.deepcopy(objeto)
-
-    def buscar_por_id(self, id):
-        return copy.deepcopy(super().buscar_por_id(id))
-
-
-@pytest.fixture
-def migraciones():
-    return _MigracionesQueCopian()
-
-
-@pytest.fixture
 def unidad():
     return UnidadDeTrabajoEnMemoria()
-
-
-@pytest.fixture
-def migracion(fuente, creadores, migraciones, usuarios, suscripciones, catalogo, unidad):
-    return ServicioMigracion(fuente, creadores, migraciones, usuarios, suscripciones, catalogo, unidad)
 
 
 @pytest.fixture
@@ -331,5 +271,5 @@ def gestor(tmp_path):
 
 
 @pytest.fixture
-def contingencia(gestor, usuarios, suscripciones, comisiones, solicitudes, unidad):
-    return ServicioContingencia(gestor, usuarios, suscripciones, comisiones, solicitudes, unidad)
+def contingencia(gestor, usuarios, suscripciones, comisiones, unidad):
+    return ServicioContingencia(gestor, usuarios, suscripciones, comisiones, unidad)

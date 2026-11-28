@@ -27,7 +27,7 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "rest_framework",
     "chibchaweb",
-    "chibchaweb.tareas",  # management commands cargar_pagos, calcular_comisiones y generar_cheques (D-09)
+    "chibchaweb.tareas",  # management commands cargar_pagos y calcular_comisiones (D-09)
 ]
 
 MIDDLEWARE = [
@@ -41,7 +41,7 @@ ROOT_URLCONF = "config.urls"
 WSGI_APPLICATION = "config.wsgi.application"
 ASGI_APPLICATION = "config.asgi.application"
 
-# PostgreSQL por DATABASE_URL. El esquema lo crea docs/schema.sql (D-03), no las migraciones.
+# PostgreSQL por DATABASE_URL. El esquema lo crean los scripts de database/ (D-03), no las migraciones.
 DATABASES = {
     "default": env.db(
         "DATABASE_URL",
@@ -100,6 +100,8 @@ CLAVE_CIFRADO = env("CLAVE_CIFRADO", default=_CLAVE_CIFRADO_DESARROLLO if DEBUG 
 if not DEBUG and CLAVE_CIFRADO in ("", _CLAVE_CIFRADO_DESARROLLO):
     raise ImproperlyConfigured("Con DJANGO_DEBUG=False hay que definir una CLAVE_CIFRADO propia (no la de desarrollo)")
 ALGORITMO_CIFRADO = env("ALGORITMO_CIFRADO", default="AES")
+# RNF-02: el número de tarjeta se cifra en la BD con pgcrypto (pgp_sym_encrypt, AES-256). Clave solo de desarrollo.
+CLAVE_PGP = env("CLAVE_PGP", default="chibcha-demo-2026")
 RUTA_RESPALDO = env("RUTA_RESPALDO", default=str(BASE_DIR / "respaldo" / "respaldo.log"))
 
 # Integraciones externas (D-05, D-06)
@@ -117,8 +119,6 @@ OIDC_REDIRECT_URI = env("OIDC_REDIRECT_URI", default="http://localhost:4200/auth
 URL_VALIDADOR_TARJETA = env("URL_VALIDADOR_TARJETA", default="")
 URL_PROCESADOR_PAGOS = env("URL_PROCESADOR_PAGOS", default="")
 CODIGO_COMERCIO = env("CODIGO_COMERCIO", default="CHIBCHAWEB")
-URL_REGISTRADOR_DOMINIOS = env("URL_REGISTRADOR_DOMINIOS", default="")
-ORIGEN_DATOS_LEGADO = env("ORIGEN_DATOS_LEGADO", default=str(BASE_DIR / "datos_legados"))
 
 if not SIMULAR_EXTERNOS and not (OIDC_CLIENT_SECRET and OIDC_REDIRECT_URI):
     raise ImproperlyConfigured("Con SIMULAR_EXTERNOS=False hay que definir OIDC_CLIENT_SECRET y OIDC_REDIRECT_URI")

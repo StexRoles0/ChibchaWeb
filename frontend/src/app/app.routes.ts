@@ -39,8 +39,9 @@ export const routes: Routes = [
           import('./features/gestion/gestion.routes').then((m) => m.GESTION_ROUTES),
       },
       {
-        path: 'admin',
-        loadChildren: () => import('./features/admin/admin.routes').then((m) => m.ADMIN_ROUTES),
+        path: 'distribuidor',
+        loadChildren: () =>
+          import('./features/distribuidor/distribuidor.routes').then((m) => m.DISTRIBUIDOR_ROUTES),
       },
       {
         path: 'no-autorizado',

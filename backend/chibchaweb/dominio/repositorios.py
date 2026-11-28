@@ -12,10 +12,8 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from chibchaweb.dominio.cuentas import Cliente, Distribuidor, Empleado, Franquicia, Rol, Usuario
-    from chibchaweb.dominio.dominios_web import SolicitudDominio
-    from chibchaweb.dominio.facturacion import Comision, Pago
+    from chibchaweb.dominio.facturacion import Comision, Pago, ResultadoRenovacion
     from chibchaweb.dominio.hospedaje import PaqueteHosting, PlanPago, SitioWeb, Suscripcion
-    from chibchaweb.dominio.migracion import ProcesoMigracion
     from chibchaweb.dominio.soporte import NivelServicio, Ticket
 
 
@@ -87,6 +85,20 @@ class RepositorioSuscripcion(ABC):
     def buscar_sitio(self, id: int) -> SitioWeb: ...
 
     @abstractmethod
+    def contratar_hosting(
+        self, id_cliente: int, subdominio: str, plataforma: str, id_paquete: int, id_plan: int, referencia: str | None
+    ) -> None:
+        """RF-07: ``CALL pr_contratar_hosting``. ``referencia`` ``None`` significa cobro rechazado (la BD aborta).
+
+        Las reglas de la BD (cliente inactivo, tarjeta vencida, subdominio repetido, cobro rechazado) se traducen
+        a ``ReglaNegocioError`` con el mensaje de PostgreSQL.
+        """
+
+    @abstractmethod
+    def registrar_renovacion(self, id_suscripcion: int, referencia: str | None, fecha: date) -> ResultadoRenovacion:
+        """RF-08: ``CALL pr_registrar_renovacion``, en su propia transacción. Devuelve el resultado de la BD."""
+
+    @abstractmethod
     def restaurar(self, contenido: str) -> None: ...
 
 
@@ -109,26 +121,17 @@ class RepositorioComision(ABC):
     def registrar_cheque(self, comision: Comision) -> None: ...
 
     @abstractmethod
-    def restaurar(self, contenido: str) -> None: ...
-
-
-class RepositorioSolicitudDominio(ABC):
-    """SolicitudDominio. Lo implementa MapeadorSolicitudDominio."""
+    def calcular_mes(self, mes: date) -> int:
+        """RF-09: ``CALL pr_calcular_comisiones(mes)`` (``mes`` es el día 1) y devuelve cuántas comisiones tiene
+        ese mes después de la llamada. Los errores de la BD se traducen a ``ReglaNegocioError``."""
 
     @abstractmethod
-    def insertar(self, objeto: SolicitudDominio) -> int: ...
+    def listar_por_mes(self, mes: date | None) -> list[Comision]:
+        """Comisiones (con su base y cheque) de un mes o de todos; mes descendente y nombre del distribuidor."""
 
     @abstractmethod
-    def actualizar(self, objeto: SolicitudDominio) -> None: ...
-
-    @abstractmethod
-    def buscar_por_id(self, id: int) -> SolicitudDominio: ...
-
-    @abstractmethod
-    def buscar_por_filtro(self, filtro: str) -> list[SolicitudDominio]: ...
-
-    @abstractmethod
-    def buscar_por_solicitante(self, id_cliente: int) -> list[SolicitudDominio]: ...
+    def listar_por_distribuidor(self, id_distribuidor: int) -> list[Comision]:
+        """Comisiones de un distribuidor (con su base y cheque), mes descendente."""
 
     @abstractmethod
     def restaurar(self, contenido: str) -> None: ...
@@ -158,21 +161,13 @@ class RepositorioTicket(ABC):
     @abstractmethod
     def buscar_por_reportante(self, id_usuario: int) -> list[Ticket]: ...
 
-
-class RepositorioMigracion(ABC):
-    """Agregado ProcesoMigracion (con log). Lo implementa MapeadorMigracion."""
+    @abstractmethod
+    def buscar_bandeja(self, orden_nivel: int) -> list[Ticket]:
+        """RF-13: tickets ABIERTO o ESCALADO cuyo nivel actual tiene ese ``orden``, del más antiguo al más nuevo."""
 
     @abstractmethod
-    def insertar(self, objeto: ProcesoMigracion) -> int: ...
-
-    @abstractmethod
-    def actualizar(self, objeto: ProcesoMigracion) -> None: ...
-
-    @abstractmethod
-    def buscar_por_id(self, id: int) -> ProcesoMigracion: ...
-
-    @abstractmethod
-    def buscar_por_filtro(self, filtro: str) -> list[ProcesoMigracion]: ...
+    def escalar(self, id_ticket: int, id_empleado: int, motivo: str) -> None:
+        """RF-14: ``CALL pr_escalar_ticket``. Los errores de la BD se traducen a ``ReglaNegocioError``."""
 
 
 class RepositorioCatalogo(ABC):

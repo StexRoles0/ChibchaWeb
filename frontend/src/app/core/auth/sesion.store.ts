@@ -24,6 +24,9 @@ export class SesionStore {
   readonly esCliente = computed(
     () => this.autenticada() && this._sesion()?.tipoUsuario === 'CLIENTE',
   );
+  readonly esDistribuidor = computed(
+    () => this.autenticada() && this._sesion()?.tipoUsuario === 'DISTRIBUIDOR',
+  );
   readonly operaciones = computed(() => this._sesion()?.operaciones ?? []);
   readonly nombre = computed(() => this._sesion()?.nombre ?? '');
   readonly rol = computed(() => this._sesion()?.rol);
@@ -33,15 +36,19 @@ export class SesionStore {
     if (!s) return '/acceso';
     if (!s.registrado) return '/registro/datos';
     if (s.tipoUsuario === 'CLIENTE') return '/cliente';
+    if (s.tipoUsuario === 'DISTRIBUIDOR') return '/distribuidor';
     switch (s.rol) {
       case 'Gestión':
-        return '/gestion';
+        return '/gestion/comisiones';
+      case 'Comercial':
+        return '/gestion/clientes';
       case 'Soporte':
         return '/soporte/bandeja';
       case 'Administrador':
-        return '/admin';
+        return '/gestion';
       default:
-        return '/acceso';
+        // Facturación no tiene pantallas propias: va a una pantalla segura del shell.
+        return s.tipoUsuario === 'EMPLEADO' ? '/soporte/reportar' : '/acceso';
     }
   });
 

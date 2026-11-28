@@ -2,7 +2,6 @@ import { DetalleDTO, ResumenDTO } from '../dto';
 import { guardar, leer } from './almacen';
 import {
   dosDigitos,
-  estadoInvalido,
   exigirAutenticado,
   exigirOperacion,
   exigirSesionCliente,
@@ -11,6 +10,7 @@ import {
   noEncontrado,
 } from './comun';
 import { clienteActual, DOMINIO_BASE } from './estado';
+import { suscripcionesExtra } from './clientes.simulado';
 import { ErrorSim, ManejadorSim, PeticionSim, validacion } from './tipos';
 
 /** Niveles de servicio: Soporte (1) → Gestión (2) → Desarrollo (3, último). */
@@ -178,6 +178,17 @@ const porId = (id: number): TicketSim => {
 const masReciente = (a: TicketSim, b: TicketSim): number =>
   b.fechaCreacion.localeCompare(a.fechaCreacion) || b.id - a.id;
 
+const masAntiguo = (a: TicketSim, b: TicketSim): number => -masReciente(a, b);
+
+/** RF-13: abiertos o escalados del nivel, del más antiguo al más reciente. */
+const bandeja = (nivel: number): TicketSim[] =>
+  tickets()
+    .filter((t) => t.estado !== 'RESUELTO' && t.nivel === nivel)
+    .sort(masAntiguo);
+
+const reglaNegocio = (mensaje: string): ErrorSim =>
+  new ErrorSim(422, { codigo: 'REGLA_NEGOCIO', mensaje });
+
 /** RN-24: creados ese día más todos los que siguen abiertos, sin repetir, del más reciente al más antiguo. */
 function diarios(fecha: string): TicketSim[] {
   return tickets()
@@ -242,9 +253,9 @@ function enrutar(id: number, cuerpo: unknown): void {
   }
   let nuevo: TicketSim;
   if (d.escalar) {
-    if (t.estado === 'RESUELTO') throw estadoInvalido('El ticket ya está resuelto.');
+    if (t.estado === 'RESUELTO') throw reglaNegocio('El ticket ya está resuelto.');
     if (t.nivel === NIVELES_SIM.length) {
-      throw estadoInvalido('El ticket ya está en el último nivel de servicio.');
+      throw reglaNegocio('El ticket ya está en el último nivel de servicio.');
     }
     nuevo = { ...t, nivel: (t.nivel + 1) as 2 | 3, estado: 'ESCALADO' };
   } else {
@@ -284,6 +295,14 @@ export const soporteSimulado: ManejadorSim = (p: PeticionSim) => {
               subtitulo: c.plataforma,
               estado: 'ACTIVO',
             },
+            ...suscripcionesExtra()
+              .filter((x) => x.correo === c.correo)
+              .map((x) => ({
+                id: x.id,
+                titulo: `${x.sitio}.${DOMINIO_BASE}`,
+                subtitulo: x.plataforma,
+                estado: 'ACTIVO',
+              })),
           ]
         : [],
     };
@@ -309,6 +328,13 @@ export const soporteSimulado: ManejadorSim = (p: PeticionSim) => {
       throw validacion('fecha', 'La fecha debe tener el formato AAAA-MM-DD.');
     }
     return { estado: 200, cuerpo: diarios(fecha).map(resumen) };
+  }
+
+  if (clave === 'GET /tickets/bandeja') {
+    exigirOperacion('ATENDER_TICKETS');
+    const nivel = Number(p.query.get('nivel'));
+    if (![1, 2, 3].includes(nivel)) throw validacion('nivel', 'El nivel debe ser 1, 2 o 3.');
+    return { estado: 200, cuerpo: bandeja(nivel).map(resumen) };
   }
 
   const t = /^\/tickets\/(\d+)(\/enrutamiento)?$/.exec(p.ruta);

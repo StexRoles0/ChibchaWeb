@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import date
+from decimal import Decimal
 from typing import Any
 
 from django.core.exceptions import ObjectDoesNotExist
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Q, Sum
+from django.db.models.functions import Coalesce
 
 from chibchaweb.dominio.errores import NoEncontradoError, ValidacionError
 from chibchaweb.dominio.facturacion import Cheque, Comision
@@ -22,6 +25,7 @@ from chibchaweb.persistencia.mapeadores.base import (
     con_contingencia,
     de_json,
     iso,
+    llamar_procedimiento,
     traducir_fallas_de_lectura,
     traducir_restauracion,
     traducir_unico,
@@ -108,6 +112,21 @@ class MapeadorComision(Mapeador[Comision], RepositorioComision):
         con_contingencia(self._gestor, "Comision.registrar_cheque", lambda: respaldo, accion)
         cheque.id = datos["cheque"]["id"]
 
+    def calcular_mes(self, mes: date) -> int:
+        """RF-09: ``CALL pr_calcular_comisiones``. La categoría y el porcentaje los pone el trigger RN-11."""
+        llamar_procedimiento("CALL pr_calcular_comisiones(%s)", [mes])
+        return ComisionOrm.objects.filter(fecha_inicio=mes).count()
+
+    def listar_por_mes(self, mes: date | None) -> list[Comision]:
+        consulta = ComisionOrm.objects.all()
+        if mes is not None:
+            consulta = consulta.filter(fecha_inicio=mes)
+        return self._cargar_con_base(consulta.order_by("-fecha_inicio", "beneficiario__usuario__nombre", "id"))
+
+    def listar_por_distribuidor(self, id_distribuidor: int) -> list[Comision]:
+        consulta = ComisionOrm.objects.filter(beneficiario_id=id_distribuidor)
+        return self._cargar_con_base(consulta.order_by("-fecha_inicio", "id"))
+
     @traducir_restauracion
     def restaurar(self, contenido: str) -> None:
         """Reaplica el evento respaldado (insertar, actualizar o registrar cheque); no vuelve a respaldar."""
@@ -122,6 +141,35 @@ class MapeadorComision(Mapeador[Comision], RepositorioComision):
                 traducir_unico(lambda: self._insertar_cheque(datos["cheque"]))
 
     # --- consultas ------------------------------------------------------------------------------
+    @staticmethod
+    def _cargar_con_base(consulta) -> list[Comision]:
+        """Comisiones sin sus pagos: la base la suma la BD (listados de RF-09, RF-10 y RF-11)."""
+        filas = consulta.select_related("beneficiario__usuario", "cheque").annotate(
+            base=Coalesce(Sum("pagos_base__monto"), Decimal("0"))
+        )
+        cargador = Cargador()
+        resultado = []
+        for f in filas:
+            try:
+                c = f.cheque
+                cheque = Cheque(c.numero, c.beneficiario, c.monto, c.fecha_emision, id=c.id)
+            except ObjectDoesNotExist:
+                cheque = None
+            resultado.append(
+                Comision(
+                    f.fecha_inicio,
+                    f.fecha_fin,
+                    f.clientes_referidos,
+                    f.nombre_categoria,
+                    f.porcentaje,
+                    cargador.distribuidor(f.beneficiario),
+                    id=f.id,
+                    cheque=cheque,
+                    base=f.base,
+                )
+            )
+        return resultado
+
     def _cargar(self, consulta) -> list[Comision]:
         filas = list(consulta.select_related("beneficiario__usuario", "cheque").order_by("id"))
         cargador = Cargador(self._gestor)

@@ -207,13 +207,14 @@ describe('M-07 Modificar perfil', () => {
     i.dispatchEvent(new Event('input'));
   };
 
-  it('PERSONAL: precarga, bloquea el correo y manda solo el bloque personal', async () => {
+  it('PERSONAL: precarga, deja el correo editable y manda el bloque personal con `correo`', async () => {
     const modificar = vi.fn(() => of(undefined));
     const { f, el } = editar(null, { detalle: () => of(DETALLE), modificar });
     await asentar(f);
     expect(el.querySelectorAll('[role="tab"]')).toHaveLength(3);
     expect(el.querySelector('#pestana-PERSONAL')?.getAttribute('aria-selected')).toBe('true');
-    expect(el.querySelector<HTMLInputElement>('#correo')!.readOnly).toBe(true);
+    expect(el.querySelector<HTMLInputElement>('#correo')!.readOnly).toBe(false);
+    expect(el.querySelector<HTMLInputElement>('#correo')!.value).toBe('steven@correo.co');
     expect(el.querySelector<HTMLInputElement>('#sitio')!.value).toBe('cafedeboyaca');
 
     escribir(el, 'telefono', '310 555 0198');
@@ -229,6 +230,7 @@ describe('M-07 Modificar perfil', () => {
     expect(Object.keys(cuerpo).sort()).toEqual([
       'ciudadResidencia',
       'codigoPostalResidencia',
+      'correo',
       'lineaResidencia',
       'nombre',
       'plataforma',
@@ -254,6 +256,28 @@ describe('M-07 Modificar perfil', () => {
     guardar(el).click();
     await asentar(f);
     expect(el.querySelector('#telefono-error')?.textContent).toContain('Teléfono inválido');
+  });
+
+  it('PERSONAL: un 409 DUPLICADO del correo queda debajo del campo correo', async () => {
+    const modificar = vi.fn(() =>
+      throwError(() => ({
+        estado: 409,
+        codigo: 'DUPLICADO',
+        mensaje: 'Ese correo ya está registrado.',
+        campo: 'correo',
+      })),
+    );
+    const { f, el } = editar(null, { detalle: () => of(DETALLE), modificar });
+    await asentar(f);
+    escribir(el, 'correo', 'otro@correo.co');
+    await asentar(f);
+    guardar(el).click();
+    await asentar(f);
+    expect(modificar.mock.calls[0]).toBeDefined();
+    expect((modificar.mock.calls[0] as unknown as [string, { correo: string }])[1].correo).toBe(
+      'otro@correo.co',
+    );
+    expect(el.querySelector('#correo-error')?.textContent).toContain('Ese correo ya está');
   });
 
   it('PERSONAL: subdominio en uso (409) queda bajo el campo del sitio', async () => {

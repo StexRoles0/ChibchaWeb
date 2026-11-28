@@ -1,221 +1,212 @@
-"""CU-COM-01 calcular_comisiones y CU-COM-02 generar_cheques: RN-19, RN-20 y RN-21 con repositorios en memoria."""
+"""RF-09 (cálculo mensual), RF-10 (cheque manual) y RF-11 (comisiones del distribuidor) con repositorios en memoria.
 
-from datetime import date, datetime
+La categoría, el porcentaje y los clientes referidos los asigna el trigger RN-11 de la BD: el servicio solo orquesta y
+da formato; esas reglas se prueban contra PostgreSQL en tests/persistencia y tests/web.
+"""
+
+from datetime import date
 from decimal import Decimal
 
 import pytest
-from freezegun import freeze_time
 
-from chibchaweb.dominio._comun import ZONA
-from chibchaweb.dominio.cuentas import Cliente, Direccion, TarjetaCredito
-from chibchaweb.dominio.errores import ContingenciaActivaError, NoEncontradoError, ReglaNegocioError, ValidacionError
-from chibchaweb.dominio.facturacion import EstadoPago, Pago
-from chibchaweb.servicio.dto import ResumenDTO
-
-INICIO, FIN = date(2026, 11, 1), date(2026, 11, 30)
-
-
-def pagar(suscripcion, monto="54.00", dia=15, estado=EstadoPago.EXITOSO, mes=11, comisionado=False):
-    pago = Pago(
-        Decimal(monto),
-        estado,
-        suscripcion,
-        fecha=datetime(2026, mes, dia, 10, 0, tzinfo=ZONA),
-        referencia_franquicia="REF-1" if estado is EstadoPago.EXITOSO else None,
-        comisionado=comisionado,
-    )
-    suscripcion.agregar_pago(pago)
-    return pago
+from chibchaweb.dominio.cuentas import Distribuidor
+from chibchaweb.dominio.errores import (
+    ContingenciaActivaError,
+    EstadoInvalidoError,
+    NoEncontradoError,
+    ReglaNegocioError,
+    ValidacionError,
+)
+from chibchaweb.dominio.facturacion import Cheque, Comision
+from chibchaweb.servicio.dto import CalculoComisionesDTO, ChequeDTO, ComisionDTO
 
 
 @pytest.fixture
-def referido(nuevo_cliente_con_suscripcion, distribuidor):
-    return nuevo_cliente_con_suscripcion(distribuidor=distribuidor)
+def otro_distribuidor(usuarios):
+    d = Distribuidor("Beta Hosting", "beta@hosting.co", "6010000000", "800111222", "DIS-BETA02")
+    usuarios.insertar(d)
+    return d
 
 
-def agregar_referidos_sin_pagos(distribuidor, cantidad, desde=0):
-    for i in range(desde, desde + cantidad):
-        c = Cliente(
-            f"Cliente {i}",
-            f"c{i}@correo.co",
-            "3000000000",
-            Direccion("Calle 1", "Cali", "760001"),
-            Direccion("Calle 2", "Cali", "760002"),
-            TarjetaCredito("4111111111111111", date(2099, 1, 1), _visa()),
-            id=10_000 + i,
+@pytest.fixture
+def crear_comision(comisiones):
+    def crear(beneficiario, mes=date(2026, 10, 1), base="35.00", categoria="BASICO", porcentaje="0.10", cheque=None):
+        fin = date(mes.year + (mes.month == 12), mes.month % 12 + 1, 1)
+        c = Comision(
+            mes,
+            date.fromordinal(fin.toordinal() - 1),
+            2,
+            categoria,
+            Decimal(porcentaje),
+            beneficiario,
+            base=Decimal(base),
+            cheque=cheque,
         )
-        distribuidor.agregar_referido(c)
+        comisiones.insertar(c)
+        return c
+
+    return crear
 
 
-def _visa():
-    from tests.falsos import franquicias_estandar
-
-    return franquicias_estandar()[0]
-
-
-# --- CU-COM-01 ---------------------------------------------------------------------------------
-def test_rn20_crea_una_comision_por_distribuidor_con_pagos_y_los_marca_comisionados(
-    servicio_comisiones, comisiones, referido, distribuidor
+# --- RF-09 calcular_comisiones ---------------------------------------------------------------------
+def test_rf09_llama_al_procedimiento_con_el_primer_dia_del_mes_y_devuelve_las_liquidadas(
+    servicio_comisiones, comisiones
 ):
-    p1, p2 = pagar(referido, "54.00", 10), pagar(referido, "10.00", 20)
-    assert servicio_comisiones.calcular_comision(INICIO, FIN) == 1
-    (c,) = comisiones.objetos.values()
-    assert c.beneficiario is distribuidor and (c.fecha_inicio, c.fecha_fin) == (INICIO, FIN)
-    assert c.pagos_base == (p1, p2) and p1.comisionado and p2.comisionado
-    assert c.calcular_monto() == Decimal("6.40")  # (54 + 10) × 10 %
-    assert c.clientes_referidos == 1 and not c.tiene_cheque() and distribuidor.comisiones == (c,)
+    comisiones.liquidadas_por_mes = 3
+    assert servicio_comisiones.calcular_comisiones("2026-10") == CalculoComisionesDTO("2026-10", 3)
+    assert comisiones.meses_calculados == [date(2026, 10, 1)]
 
 
-def test_rn19_categoria_basica_con_100_referidos_y_premium_con_101(
-    servicio_comisiones, comisiones, referido, distribuidor
-):
-    agregar_referidos_sin_pagos(distribuidor, 99)  # + el referido real = 100
-    pagar(referido, "100.00")
-    servicio_comisiones.calcular_comision(INICIO, FIN)
-    basica = next(iter(comisiones.objetos.values()))
-    assert (basica.nombre_categoria, basica.porcentaje, basica.clientes_referidos) == ("Básico", Decimal("0.10"), 100)
-    assert basica.calcular_monto() == Decimal("10.00")
+@pytest.mark.parametrize("mes", [None, "", "2026-13", "octubre", "2026-10-01", "26-10"])
+def test_rf09_formato_de_mes_invalido_es_422_en_mes_y_no_llama_a_la_bd(servicio_comisiones, comisiones, mes):
+    with pytest.raises(ValidacionError) as e:
+        servicio_comisiones.calcular_comisiones(mes)
+    assert e.value.campo == "mes" and not comisiones.meses_calculados
 
-    comisiones.objetos.clear()
-    pagar(referido, "100.00", dia=16)  # otro pago, distinto del anterior ya comisionado
-    agregar_referidos_sin_pagos(distribuidor, 1, desde=99)  # 101
-    servicio_comisiones.calcular_comision(INICIO, FIN)
-    premium = next(iter(comisiones.objetos.values()))
-    assert (premium.nombre_categoria, premium.porcentaje, premium.clientes_referidos) == (
-        "Premium",
-        Decimal("0.15"),
-        101,
+
+def test_rf09_un_mes_ya_liquidado_lo_rechaza_la_bd_con_su_mensaje(servicio_comisiones):
+    servicio_comisiones.calcular_comisiones("2026-10")
+    with pytest.raises(ReglaNegocioError, match="ya fueron calculadas"):
+        servicio_comisiones.calcular_comisiones("2026-10")
+
+
+def test_rf09_la_contingencia_detiene_el_calculo(servicio_comisiones, comisiones):
+    comisiones.fallar_con = ContingenciaActivaError("BD caída")
+    with pytest.raises(ContingenciaActivaError):
+        servicio_comisiones.calcular_comisiones("2026-10")
+
+
+# --- consultar_comisiones (ComisionBD) --------------------------------------------------------------
+def test_la_comision_se_arma_con_base_monto_y_estado_de_pago(servicio_comisiones, crear_comision, distribuidor):
+    c = crear_comision(distribuidor)
+    (dto,) = servicio_comisiones.consultar_comisiones()
+    assert dto == ComisionDTO(
+        id=c.id,
+        id_distribuidor=distribuidor.id,
+        distribuidor="Andes Digital",
+        codigo="DIS-ANDES1",
+        mes="2026-10",
+        fecha_inicio="2026-10-01",
+        fecha_fin="2026-10-31",
+        clientes_referidos=2,
+        categoria="BASICO",
+        porcentaje="0.10",
+        base="35.00",
+        monto="3.50",
+        pagada=False,
+        cheque=None,
     )
-    assert premium.calcular_monto() == Decimal("15.00")
 
 
-def test_rn20_distribuidor_sin_pagos_no_genera_comision(servicio_comisiones, comisiones, referido):
-    assert servicio_comisiones.calcular_comision(INICIO, FIN) == 0
-    assert not comisiones.objetos
+def test_el_monto_redondea_half_up_y_el_premium_usa_su_porcentaje(servicio_comisiones, crear_comision, distribuidor):
+    crear_comision(distribuidor, base="28.50", categoria="PREMIUM", porcentaje="0.15")
+    (dto,) = servicio_comisiones.consultar_comisiones()
+    assert (dto.categoria, dto.porcentaje, dto.base, dto.monto) == ("PREMIUM", "0.15", "28.50", "4.28")  # 4.275
 
 
-def test_rn20_solo_pagos_exitosos_sin_comisionar_y_dentro_del_periodo(servicio_comisiones, comisiones, referido):
-    valido = pagar(referido, "54.00", 15)
-    pagar(referido, "54.00", 16, estado=EstadoPago.FALLIDO)
-    pagar(referido, "54.00", 17, comisionado=True)
-    pagar(referido, "54.00", 18, mes=10)  # fuera del periodo
-    pagar(referido, "54.00", 1, mes=12)
-    assert servicio_comisiones.calcular_comision(INICIO, FIN) == 1
-    (c,) = comisiones.objetos.values()
-    assert c.pagos_base == (valido,)
+def test_una_comision_con_cheque_esta_pagada(servicio_comisiones, crear_comision, distribuidor):
+    cheque = Cheque("CHQ-2026-0200", "Andes Digital", Decimal("3.50"), date(2026, 11, 3))
+    crear_comision(distribuidor, cheque=cheque)
+    (dto,) = servicio_comisiones.consultar_comisiones()
+    assert dto.pagada is True and dto.cheque == ChequeDTO("CHQ-2026-0200", "2026-11-03", "3.50")
 
 
-def test_rn20_los_limites_del_periodo_son_inclusivos(servicio_comisiones, comisiones, referido):
-    primero, ultimo = pagar(referido, "10.00", 1), pagar(referido, "10.00", 30)
-    servicio_comisiones.calcular_comision(INICIO, FIN)
-    (c,) = comisiones.objetos.values()
-    assert set(c.pagos_base) == {primero, ultimo}
-
-
-def test_rn20_los_pagos_de_clientes_sin_distribuidor_no_comisionan(
-    servicio_comisiones, comisiones, nuevo_cliente_con_suscripcion, distribuidor
+def test_el_listado_va_por_mes_descendente_y_luego_por_nombre_del_distribuidor(
+    servicio_comisiones, crear_comision, distribuidor, otro_distribuidor
 ):
-    pagar(nuevo_cliente_con_suscripcion("libre@correo.co"))
-    assert servicio_comisiones.calcular_comision(INICIO, FIN) == 0
+    crear_comision(distribuidor, mes=date(2026, 9, 1))
+    crear_comision(otro_distribuidor, mes=date(2026, 10, 1))
+    crear_comision(distribuidor, mes=date(2026, 10, 1))
+    assert [(c.mes, c.distribuidor) for c in servicio_comisiones.consultar_comisiones()] == [
+        ("2026-10", "Andes Digital"),
+        ("2026-10", "Beta Hosting"),
+        ("2026-09", "Andes Digital"),
+    ]
 
 
-def test_rn20_varios_distribuidores_cada_uno_con_su_comision(
-    servicio_comisiones, comisiones, usuarios, referido, nuevo_cliente_con_suscripcion, distribuidor
+def test_el_filtro_por_mes_y_un_mes_invalido(servicio_comisiones, crear_comision, distribuidor):
+    crear_comision(distribuidor, mes=date(2026, 9, 1))
+    crear_comision(distribuidor, mes=date(2026, 10, 1))
+    assert [c.mes for c in servicio_comisiones.consultar_comisiones("2026-09")] == ["2026-09"]
+    assert servicio_comisiones.consultar_comisiones("2026-08") == []
+    assert len(servicio_comisiones.consultar_comisiones("")) == 2
+    assert len(servicio_comisiones.consultar_comisiones(None)) == 2
+    with pytest.raises(ValidacionError) as e:
+        servicio_comisiones.consultar_comisiones("2026/09")
+    assert e.value.campo == "mes"
+
+
+# --- RF-11 comisiones del distribuidor --------------------------------------------------------------
+def test_rf11_el_distribuidor_solo_ve_las_suyas_con_el_mes_descendente(
+    servicio_comisiones, crear_comision, distribuidor, otro_distribuidor
 ):
-    from chibchaweb.dominio.cuentas import Distribuidor
-
-    otro = Distribuidor("Otro", "otro@d.co", "6015550000", "900555", "DIS-OTRO01")
-    usuarios.insertar(otro)
-    pagar(referido)
-    pagar(nuevo_cliente_con_suscripcion("x@correo.co", distribuidor=otro), "20.00")
-    assert servicio_comisiones.calcular_comision(INICIO, FIN) == 2
-    assert {c.beneficiario for c in comisiones.objetos.values()} == {distribuidor, otro}
+    crear_comision(distribuidor, mes=date(2026, 9, 1))
+    crear_comision(distribuidor, mes=date(2026, 10, 1))
+    crear_comision(otro_distribuidor, mes=date(2026, 10, 1))
+    suyas = servicio_comisiones.consultar_comisiones_de_distribuidor(distribuidor.id)
+    assert [(c.mes, c.id_distribuidor) for c in suyas] == [("2026-10", distribuidor.id), ("2026-09", distribuidor.id)]
+    assert servicio_comisiones.consultar_comisiones_de_distribuidor(999) == []
 
 
-def test_calcular_dos_veces_el_mismo_periodo_no_duplica(servicio_comisiones, comisiones, referido):
-    pagar(referido)
-    assert servicio_comisiones.calcular_comision(INICIO, FIN) == 1
-    assert servicio_comisiones.calcular_comision(INICIO, FIN) == 0
-    assert len(comisiones.objetos) == 1
-
-
-def test_periodo_invalido_es_422(servicio_comisiones):
-    with pytest.raises(ValidacionError) as error:
-        servicio_comisiones.calcular_comision(FIN, INICIO)
-    assert error.value.campo == "fechaFin"
-    with pytest.raises(ValidacionError):
-        servicio_comisiones.calcular_comision(None, FIN)
-
-
-def test_contingencia_detiene_el_calculo(servicio_comisiones, comisiones, referido):
-    pagar(referido)
-    comisiones.fallar_con = ContingenciaActivaError("BD caída; evento respaldado.")
-    with pytest.raises(ContingenciaActivaError):
-        servicio_comisiones.calcular_comision(INICIO, FIN)
-
-
-# --- CU-COM-02 ---------------------------------------------------------------------------------
-@pytest.fixture
-def comision_id(servicio_comisiones, comisiones, referido):
-    pagar(referido, "54.00")
-    servicio_comisiones.calcular_comision(INICIO, FIN)
-    return next(iter(comisiones.objetos))
-
-
-@freeze_time("2026-12-01 03:30:00-05:00")
-def test_rn21_genera_el_cheque_con_numero_beneficiario_y_monto(
-    servicio_comisiones, comisiones, comision_id, distribuidor
+# --- RF-10 registrar_cheque -------------------------------------------------------------------------
+def test_rf10_registra_el_cheque_a_nombre_del_distribuidor_por_el_monto_de_la_comision(
+    servicio_comisiones, comisiones, crear_comision, distribuidor
 ):
-    servicio_comisiones.generar_cheque(comision_id)
-    c = comisiones.buscar_por_id(comision_id)
-    assert c.tiene_cheque() and comisiones.cheques_registrados == [comision_id]
-    assert c.cheque.numero == f"CHQ-2026-{comision_id:06d}"
-    assert c.cheque.beneficiario == "Andes Digital - 900123456"  # nombre y documento del distribuidor
-    assert c.cheque.monto == Decimal("5.40") and c.cheque.fecha_emision == date(2026, 12, 1)
-    assert c.cheque.monto_en_letras() == "CINCO DÓLARES CON 40/100"
+    c = crear_comision(distribuidor)
+    r = servicio_comisiones.registrar_cheque(c.id, "CHQ-2026-0200", date(2026, 11, 3))
+    assert r == ChequeDTO("CHQ-2026-0200", "2026-11-03", "3.50")
+    assert c.cheque.beneficiario == "Andes Digital" and comisiones.cheques_registrados == [c.id]
+    assert servicio_comisiones.consultar_comisiones()[0].pagada is True
 
 
-@freeze_time("2026-12-01")
-def test_rn21_una_comision_con_cheque_no_se_puede_volver_a_emitir(servicio_comisiones, comisiones, comision_id):
-    servicio_comisiones.generar_cheque(comision_id)
-    with pytest.raises(ReglaNegocioError):
-        servicio_comisiones.generar_cheque(comision_id)
-    assert comisiones.cheques_registrados == [comision_id]  # una sola vez
-
-
-def test_generar_cheque_de_una_comision_inexistente_es_404(servicio_comisiones):
+def test_rf10_comision_inexistente_es_404(servicio_comisiones):
     with pytest.raises(NoEncontradoError):
-        servicio_comisiones.generar_cheque(999)
+        servicio_comisiones.registrar_cheque(999, "CHQ-1", date(2026, 11, 3))
 
 
-@freeze_time("2026-12-01")
-def test_el_beneficiario_larguisimo_se_recorta_para_caber_en_el_cheque(
-    servicio_comisiones, comisiones, comision_id, distribuidor
+def test_rf10_comision_con_cheque_es_409_estado_invalido(servicio_comisiones, crear_comision, distribuidor, comisiones):
+    c = crear_comision(distribuidor)
+    servicio_comisiones.registrar_cheque(c.id, "CHQ-1", date(2026, 11, 3))
+    with pytest.raises(EstadoInvalidoError):
+        servicio_comisiones.registrar_cheque(c.id, "CHQ-2", date(2026, 11, 3))
+    assert comisiones.cheques_registrados == [c.id]
+
+
+@pytest.mark.parametrize(
+    ("numero", "fecha", "campo"),
+    [
+        ("", date(2026, 11, 3), "numero"),
+        (None, date(2026, 11, 3), "numero"),
+        ("X" * 31, date(2026, 11, 3), "numero"),
+        ("CHQ-1", None, "fechaEmision"),
+        ("CHQ-1", date(2026, 10, 30), "fechaEmision"),  # anterior al fin del periodo (31 de octubre)
+    ],
+)
+def test_rf10_numero_o_fecha_invalidos_son_422(
+    servicio_comisiones, comisiones, crear_comision, distribuidor, numero, fecha, campo
 ):
-    distribuidor.nombre = "N" * 120
-    servicio_comisiones.generar_cheque(comision_id)
-    beneficiario = comisiones.buscar_por_id(comision_id).cheque.beneficiario
-    assert len(beneficiario) == 120 and beneficiario.endswith(" - 900123456")
+    c = crear_comision(distribuidor)
+    with pytest.raises(ValidacionError) as e:
+        servicio_comisiones.registrar_cheque(c.id, numero, fecha)
+    assert e.value.campo == campo and not comisiones.cheques_registrados and c.cheque is None
 
 
-@freeze_time("2026-12-01")
-def test_contingencia_al_registrar_el_cheque_se_propaga(servicio_comisiones, comisiones, comision_id):
-    comisiones.fallar_con = ContingenciaActivaError("BD caída.")
+def test_rf10_un_numero_repetido_lo_rechaza_el_repositorio_como_duplicado(
+    servicio_comisiones, comisiones, crear_comision, distribuidor
+):
+    from chibchaweb.dominio.errores import DuplicadoError
+
+    c = crear_comision(distribuidor)
+    comisiones.fallar_con = DuplicadoError("numero", "Ya existe un registro con ese valor de numero")
+    with pytest.raises(DuplicadoError) as e:
+        servicio_comisiones.registrar_cheque(c.id, "CHQ-1", date(2026, 11, 3))
+    assert e.value.campo == "numero"
+
+
+def test_rf10_la_contingencia_al_registrar_el_cheque_se_propaga(
+    servicio_comisiones, comisiones, crear_comision, distribuidor
+):
+    c = crear_comision(distribuidor)
+    comisiones.fallar_con = ContingenciaActivaError("BD caída")
     with pytest.raises(ContingenciaActivaError):
-        servicio_comisiones.generar_cheque(comision_id)
-
-
-@freeze_time("2026-12-01")
-def test_p08_consultar_comisiones_sin_cheque(servicio_comisiones, comisiones, comision_id):
-    (fila,) = servicio_comisiones.consultar_comisiones_sin_cheque()
-    assert isinstance(fila, ResumenDTO) and fila.id == comision_id and fila.estado == "SIN_CHEQUE"
-    assert "Andes Digital" in fila.titulo and "2026-11-01 a 2026-11-30" in fila.subtitulo and "5.40" in fila.subtitulo
-    servicio_comisiones.generar_cheque(comision_id)
-    assert servicio_comisiones.consultar_comisiones_sin_cheque() == []
-
-
-def test_las_categorias_son_obligatorias(comisiones, usuarios, suscripciones):
-    from chibchaweb.servicio.servicios import ServicioComisiones
-
-    with pytest.raises(ValidacionError):
-        ServicioComisiones([], comisiones, usuarios, suscripciones)
+        servicio_comisiones.registrar_cheque(c.id, "CHQ-1", date(2026, 11, 3))

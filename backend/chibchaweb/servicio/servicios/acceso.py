@@ -13,6 +13,7 @@ from chibchaweb.dominio.errores import (
 from chibchaweb.dominio.hospedaje import SitioWeb, Suscripcion
 from chibchaweb.dominio.integraciones import (
     IdentidadExterna,
+    PasarelaPago,
     ProveedorAutenticacion,
     ValidadorMedioPago,
 )
@@ -47,12 +48,14 @@ class ServicioAcceso:
         self,
         proveedor: ProveedorAutenticacion,
         validador: ValidadorMedioPago,
+        pasarela: PasarelaPago,
         usuarios: RepositorioUsuario,
         catalogo: RepositorioCatalogo,
         suscripciones: RepositorioSuscripcion,
     ):
         self._proveedor = proveedor
         self._validador = validador
+        self._pasarela = pasarela
         self._usuarios = usuarios
         self._catalogo = catalogo
         self._suscripciones = suscripciones
@@ -97,7 +100,12 @@ class ServicioAcceso:
         return _resultado_de(usuario)
 
     def registrarse(self, datos: DatosClienteDTO) -> int:
-        """CU-AUTH-03. Crea cliente, direcciones, tarjeta, sitio y suscripción; devuelve el id del cliente."""
+        """RF-01 + RF-07. Crea cliente, direcciones y tarjeta y contrata el primer sitio; devuelve el id del cliente.
+
+        La pasarela autoriza primero el cobro del primer periodo; su referencia (``None`` si rechaza o falla) se
+        entrega a ``pr_contratar_hosting``, que corre en la misma transacción que el alta del cliente: si la BD
+        rechaza la contratación no queda ni el cliente.
+        """
         if not datos.identificador_externo or not datos.correo:
             raise ValidacionError("correo", "No hay una identidad verificada para registrar")
         identidad = IdentidadExterna(datos.identificador_externo, datos.nombre or "", datos.correo, True)
@@ -126,8 +134,16 @@ class ServicioAcceso:
         suscripcion = Suscripcion(cliente, sitio, paquete, plan, hoy())  # RN-04
         cliente.agregar_suscripcion(suscripcion)
         cliente.vincular_cuenta(identidad)
+        referencia = suscripcion.autorizar_cobro(self._pasarela)
         id_cliente = self._usuarios.insertar(cliente)
-        self._suscripciones.insertar(suscripcion)
+        self._suscripciones.contratar_hosting(
+            id_cliente,
+            sitio.subdominio,
+            plataforma.value,
+            paquete.id,
+            plan.id,
+            referencia,  # type: ignore[arg-type]
+        )
         return id_cliente
 
     def consultar_paquetes(self) -> list[ResumenDTO]:

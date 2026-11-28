@@ -59,6 +59,17 @@ class NivelServicio:
     def es_ultimo(self) -> bool:
         return self._es_ultimo
 
+    @staticmethod
+    def validar_orden(valor: object) -> int:
+        """RF-13: el nivel de la bandeja es 1, 2 o 3 (RN-10); si no, ``ValidacionError`` en ``nivel``."""
+        try:
+            orden = int(str(valor).strip())
+        except ValueError:
+            orden = 0
+        if not 1 <= orden <= 3:
+            raise ValidacionError("nivel", "El nivel debe ser 1, 2 o 3")
+        return orden
+
     def puede_escalar(self) -> bool:
         return not self._es_ultimo
 
@@ -158,6 +169,11 @@ class Ticket:
 
     def _validar_nuevo(self) -> None:
         """RN-22: un ticket nuevo empieza ABIERTO, en el nivel 1, y el sitio es del cliente que reporta."""
+        from chibchaweb.dominio.cuentas import Distribuidor  # import local: cuentas no depende de soporte
+
+        # RF-12: reportan clientes y empleados; el distribuidor entra solo a su portal de comisiones (RF-11)
+        if isinstance(self._reportante, Distribuidor):
+            raise ReglaNegocioError("Solo un cliente o un empleado puede registrar tickets")
         if not self._reportante.es_autenticable() or not self._reportante.activo:
             raise ReglaNegocioError("Solo un usuario autenticado y activo puede registrar tickets")
         if self._estado is not EstadoTicket.ABIERTO or self._nivel_actual.orden != 1:
@@ -199,6 +215,11 @@ class Ticket:
     @property
     def movimientos(self) -> tuple[MovimientoTicket, ...]:
         return tuple(self._movimientos)
+
+    @staticmethod
+    def validar_motivo(observacion: str) -> str:
+        """RF-14: el escalamiento exige un motivo; se valida antes de llamar a ``pr_escalar_ticket``."""
+        return texto_obligatorio(observacion, "observacion", 4000)
 
     def escalar(self, siguiente: NivelServicio, responsable: Empleado, observacion: str) -> None:
         """RN-23: pasa al nivel siguiente y queda ESCALADO; falla si está resuelto o es el último nivel."""

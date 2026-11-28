@@ -1,4 +1,7 @@
-"""Conformidad estructural con docs/modelo/dominio.md: clases, herencia, métodos y enumeraciones."""
+"""Conformidad estructural del dominio: clases, herencia, métodos y enumeraciones.
+
+En la rama de Bases de Datos Avanzadas el dominio ya no tiene dominios web, migración ni categorías de distribuidor
+(RN-11 la aplica el trigger); se agregan los métodos de los procedimientos de la BD."""
 
 import enum
 import inspect
@@ -8,12 +11,10 @@ import pytest
 
 from chibchaweb.dominio import (
     cuentas,
-    dominios_web,
     errores,
     facturacion,
     hospedaje,
     integraciones,
-    migracion,
     repositorios,
     respaldo,
     soporte,
@@ -39,7 +40,7 @@ CLASES = [
         cuentas,
         "Distribuidor",
         "Usuario",
-        ["es_autenticable", "agregar_referido", "cantidad_referidos", "agregar_comision", "determinar_categoria"],
+        ["es_autenticable", "agregar_referido", "cantidad_referidos", "agregar_comision"],
     ),
     (cuentas, "CuentaAcceso", None, ["coincide_con", "registrar_acceso"]),
     (cuentas, "Rol", None, ["otorgar", "revocar", "permite"]),
@@ -63,67 +64,24 @@ CLASES = [
             "agregar_pago",
             "suspender",
             "cobrar",
+            "autorizar_cobro",
         ],
     ),
     (facturacion, "Pago", None, ["es_exitoso", "esta_disponible_para_comision", "marcar_comisionado"]),
-    (facturacion, "Comision", None, ["agregar_pago_base", "calcular_monto", "asociar_cheque", "tiene_cheque"]),
+    (
+        facturacion,
+        "Comision",
+        None,
+        ["agregar_pago_base", "calcular_monto", "emitir_cheque", "asociar_cheque", "tiene_cheque"],
+    ),
     (facturacion, "Cheque", None, ["monto_en_letras"]),
-    (facturacion, "CategoriaDistribuidor", None, ["nombre", "porcentaje", "aplica_a"]),
-    (facturacion, "CategoriaBasica", "CategoriaDistribuidor", ["nombre", "porcentaje", "aplica_a"]),
-    (facturacion, "CategoriaPremium", "CategoriaDistribuidor", ["nombre", "porcentaje", "aplica_a"]),
-    (
-        dominios_web,
-        "SolicitudDominio",
-        None,
-        ["nombre_completo", "validar_formato", "esta_pendiente", "construir_documento", "enviar_a"],
-    ),
-    (
-        dominios_web,
-        "ConstructorSolicitud",
-        None,
-        ["iniciar_documento", "agregar_solicitante", "agregar_dominio", "agregar_fecha", "obtener_resultado"],
-    ),
-    (
-        dominios_web,
-        "ConstructorXML",
-        "ConstructorSolicitud",
-        ["iniciar_documento", "agregar_solicitante", "agregar_dominio", "agregar_fecha", "obtener_resultado"],
-    ),
-    (soporte, "Ticket", None, ["escalar", "resolver", "esta_abierto", "ultimo_movimiento"]),
+    (soporte, "Ticket", None, ["escalar", "resolver", "esta_abierto", "ultimo_movimiento", "validar_motivo"]),
     (soporte, "MovimientoTicket", None, ["resulta_en_resolucion"]),
-    (soporte, "NivelServicio", None, ["puede_escalar", "precede"]),
-    (
-        migracion,
-        "ProcesoMigracion",
-        None,
-        [
-            "simular",
-            "agregar_entrada",
-            "cantidad_validos",
-            "cantidad_invalidos",
-            "aprobar",
-            "cancelar",
-            "puede_ejecutarse",
-            "marcar_ejecutado",
-            "marcar_revertido",
-            "preparar_ejecucion",
-        ],
-    ),
-    (migracion, "EntradaLog", None, ["es_error"]),
-    (migracion, "RegistroLegado", None, ["validar", "describir_errores"]),
-    (migracion, "ClienteLegado", "RegistroLegado", ["validar", "a_cliente"]),
-    (migracion, "HostingLegado", "RegistroLegado", ["validar", "a_suscripcion"]),
-    (migracion, "PagoLegado", "RegistroLegado", ["validar", "a_pago"]),
-    (migracion, "CreadorRegistroLegado", None, ["tipo", "crear_registro", "procesar"]),
-    (migracion, "CreadorClienteLegado", "CreadorRegistroLegado", ["tipo", "crear_registro"]),
-    (migracion, "CreadorHostingLegado", "CreadorRegistroLegado", ["tipo", "crear_registro"]),
-    (migracion, "CreadorPagoLegado", "CreadorRegistroLegado", ["tipo", "crear_registro"]),
+    (soporte, "NivelServicio", None, ["puede_escalar", "precede", "validar_orden"]),
     (integraciones, "ProveedorAutenticacion", None, ["autorizar"]),
     (integraciones, "IdentidadExterna", None, ["puede_prellenar_registro"]),
     (integraciones, "ValidadorMedioPago", None, ["verificar"]),
     (integraciones, "PasarelaPago", None, ["cobrar"]),
-    (integraciones, "RegistradorDominio", None, ["enviar"]),
-    (integraciones, "FuenteLegada", None, ["leer_registros"]),
     (
         respaldo,
         "GestorContingencia",
@@ -142,21 +100,9 @@ CLASES = [
 ABSTRACTAS = {
     "Usuario": {"es_autenticable"},
     "MedioPago": {"validar", "esta_vigente", "descripcion"},
-    "CategoriaDistribuidor": {"nombre", "porcentaje", "aplica_a"},
-    "ConstructorSolicitud": {
-        "iniciar_documento",
-        "agregar_solicitante",
-        "agregar_dominio",
-        "agregar_fecha",
-        "obtener_resultado",
-    },
-    "RegistroLegado": {"validar"},
-    "CreadorRegistroLegado": {"tipo", "crear_registro"},
     "ProveedorAutenticacion": {"autorizar"},
     "ValidadorMedioPago": {"verificar"},
     "PasarelaPago": {"cobrar"},
-    "RegistradorDominio": {"enviar"},
-    "FuenteLegada": {"leer_registros"},
     "AlgoritmoCifrado": {"nombre", "cifrar", "descifrar"},
     "MedioRespaldo": {"escribir", "leer_pendientes", "disponible", "limpiar"},
 }
@@ -164,11 +110,9 @@ ABSTRACTAS = {
 ENUMERACIONES = [
     (hospedaje, "Plataforma", ["WINDOWS", "UNIX"]),
     (facturacion, "EstadoPago", ["EXITOSO", "FALLIDO"]),
-    (dominios_web, "EstadoSolicitud", ["REGISTRADA", "ENVIADA", "FALLIDA"]),
+    (facturacion, "ResultadoRenovacion", ["EXITOSO", "FALLIDO", "TARJETA_VENCIDA"]),
     (soporte, "CategoriaTicket", ["RENDIMIENTO", "CORREO", "BASE_DATOS", "DOMINIO", "OTRA"]),
     (soporte, "EstadoTicket", ["ABIERTO", "ESCALADO", "RESUELTO"]),
-    (migracion, "EstadoMigracion", ["CREADA", "SIMULADA", "APROBADA", "EJECUTADA", "REVERTIDA", "CANCELADA"]),
-    (migracion, "NivelLog", ["INFO", "ADVERTENCIA", "ERROR"]),
 ]
 
 
@@ -188,12 +132,6 @@ def test_clase_del_modelo(modulo, nombre, base, metodos):
 def test_enumeraciones(modulo, nombre, literales):
     clase = getattr(modulo, nombre)
     assert issubclass(clase, enum.Enum) and [m.name for m in clase] == literales
-
-
-def test_metodos_privados_del_modelo():
-    assert hasattr(dominios_web.SolicitudDominio, "_marcar_enviada")
-    assert hasattr(dominios_web.SolicitudDominio, "_marcar_fallida")
-    assert not hasattr(dominios_web.SolicitudDominio, "marcar_enviada")
 
 
 def test_repositorios_tienen_los_metodos_del_modelo():
@@ -221,6 +159,8 @@ def test_repositorios_tienen_los_metodos_del_modelo():
             "registrar_pago",
             "buscar_pagos_para_comision",
             "buscar_sitio",
+            "contratar_hosting",  # RF-07
+            "registrar_renovacion",  # RF-08
             "restaurar",
         },
         "RepositorioComision": {
@@ -229,14 +169,9 @@ def test_repositorios_tienen_los_metodos_del_modelo():
             "buscar_por_id",
             "buscar_por_filtro",
             "registrar_cheque",
-            "restaurar",
-        },
-        "RepositorioSolicitudDominio": {
-            "insertar",
-            "actualizar",
-            "buscar_por_id",
-            "buscar_por_filtro",
-            "buscar_por_solicitante",
+            "calcular_mes",  # RF-09
+            "listar_por_mes",
+            "listar_por_distribuidor",  # RF-11
             "restaurar",
         },
         "RepositorioTicket": {
@@ -247,8 +182,9 @@ def test_repositorios_tienen_los_metodos_del_modelo():
             "buscar_creados_el",
             "buscar_abiertos",
             "buscar_por_reportante",
+            "buscar_bandeja",  # RF-13
+            "escalar",  # RF-14
         },
-        "RepositorioMigracion": {"insertar", "actualizar", "buscar_por_id", "buscar_por_filtro"},
         "RepositorioCatalogo": {
             "listar_paquetes",
             "buscar_paquete",

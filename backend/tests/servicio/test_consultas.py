@@ -32,7 +32,7 @@ def ticket(tickets, catalogo, cliente_registrado, empleado_soporte):
 def test_basico_de_clientes(consultas, cliente_registrado):
     (fila,) = consultas.consultar_basico(TipoEntidad.CLIENTE, "")
     assert fila == ResumenDTO(
-        cliente_registrado.id, "Laura Gómez", "laura@correo.co · tiendalaura.chibchaweb.com · Chibcha-Oro", "ACTIVO"
+        cliente_registrado.id, "Laura Gómez", "laura@correo.co · tiendalaura.chibchaweb.co · Chibcha-Oro", "ACTIVO"
     )
 
 
@@ -73,7 +73,7 @@ def test_detalle_de_cliente_con_las_claves_fijas_de_api(consultas, cliente_regis
     ]  # fmt: skip
     v = {k: x[0] for k, x in como_dict(d).items()}
     assert v["tarjeta"] == "VISA •••• 4242" and "4242424242424242" not in " ".join(d.campos)  # RN-12
-    assert v["sitio"] == "tiendalaura.chibchaweb.com" and v["plataforma"] == "UNIX"
+    assert v["sitio"] == "tiendalaura.chibchaweb.co" and v["plataforma"] == "UNIX"
     assert (v["paquete"], v["plan"], v["montoPeriodo"]) == ("Chibcha-Oro", "Semestral", "54.00")  # RN-01
     assert (v["idPaquete"], v["idPlan"], v["activo"], v["distribuidor"]) == ("2", "3", "true", "")
     assert v["vencimiento"] == "2099-12-01" and v["franquicia"] == "VISA"
@@ -86,13 +86,14 @@ def test_detalle_de_cliente_con_distribuidor(consultas, acceso, usuarios, distri
 
 def test_detalle_de_empleado(consultas, empleado_gestion):
     v = como_dict(consultas.consultar_detalle(TipoEntidad.EMPLEADO, empleado_gestion.id))
-    assert (v["documento"], v["idRol"], v["rol"], v["activo"]) == (["E-1001"], ["1"], ["Gestión"], ["true"])
+    assert (v["documento"], v["idRol"], v["rol"], v["activo"]) == (["E-1001"], ["2"], ["Gestión"], ["true"])
     assert v["fechaRegistro"][0].startswith("20")
 
 
-def test_detalle_de_distribuidor_con_categoria(consultas, distribuidor):
+def test_detalle_de_distribuidor_sin_categoria_la_asigna_el_trigger_de_la_bd(consultas, distribuidor):
     v = como_dict(consultas.consultar_detalle(TipoEntidad.DISTRIBUIDOR, distribuidor.id))
-    assert (v["codigo"], v["categoria"], v["referidos"]) == (["DIS-ANDES1"], ["Básico"], ["0"])  # RN-19
+    assert (v["codigo"], v["referidos"]) == (["DIS-ANDES1"], ["0"])
+    assert "categoria" not in v  # RN-11 se aplica al liquidar cada comisión
 
 
 def test_detalle_de_ticket_con_movimientos(consultas, ticket, tickets, catalogo, empleado_soporte):
@@ -103,7 +104,7 @@ def test_detalle_de_ticket_con_movimientos(consultas, ticket, tickets, catalogo,
     assert (v["categoria"], v["estado"], v["nivel"], v["reportante"]) == (
         ["RENDIMIENTO"], ["ESCALADO"], ["Gestión"], ["Laura Gómez (cliente)"],
     )  # fmt: skip
-    assert v["sitio"] == ["tiendalaura.chibchaweb.com"] and v["descripcion"] == ["El sitio no carga"]
+    assert v["sitio"] == ["tiendalaura.chibchaweb.co"] and v["descripcion"] == ["El sitio no carga"]
     (movimiento,) = v["movimiento"]
     fecha, responsable, estado, nivel, observacion = movimiento.split("|")
     assert (responsable, estado, nivel, observacion) == ("Sergio Soporte", "ESCALADO", "Gestión", "Lo reviso mañana")

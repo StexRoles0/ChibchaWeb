@@ -19,19 +19,27 @@ async function render(usuario: UsuarioSimulado) {
 describe('Shell', () => {
   it('menú de cliente', async () => {
     const { menu, el } = await render('cliente');
-    expect(menu).toEqual(['Inicio', 'Mi perfil', 'Dominios', 'Soporte']);
+    expect(menu).toEqual(['Inicio', 'Mi perfil', 'Contratar hosting', 'Soporte']);
     expect(el.querySelector('.rol')?.textContent).toContain('Cliente');
     expect(el.querySelector('.avatar')?.textContent).toBe('SN');
   });
 
-  it('menú de gestión', async () => {
-    expect((await render('gestion')).menu).toEqual([
-      'Inicio',
-      'Empleados',
-      'Distribuidores',
-      'Clientes',
-      'Reportar novedad',
-    ]);
+  it('menú de gestión: comisiones y clientes, sin personal', async () => {
+    expect((await render('gestion')).menu).toEqual(['Comisiones', 'Clientes', 'Reportar novedad']);
+  });
+
+  it('menú de comercial', async () => {
+    expect((await render('comercial')).menu).toEqual(['Clientes', 'Reportar novedad']);
+  });
+
+  it('menú de facturación', async () => {
+    expect((await render('facturacion')).menu).toEqual(['Reportar novedad']);
+  });
+
+  it('menú de distribuidor', async () => {
+    const { menu, el } = await render('distribuidor');
+    expect(menu).toEqual(['Mis comisiones']);
+    expect(el.querySelector('.rol')?.textContent).toContain('Distribuidor');
   });
 
   it('menú de soporte', async () => {
@@ -41,8 +49,9 @@ describe('Shell', () => {
   it('menú de administrador', async () => {
     expect((await render('admin')).menu).toEqual([
       'Inicio',
-      'Migración',
-      'Contingencia',
+      'Empleados',
+      'Distribuidores',
+      'Clientes',
       'Reportar novedad',
     ]);
   });

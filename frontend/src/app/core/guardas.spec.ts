@@ -3,9 +3,20 @@ import { provideRouter, Router, UrlTree } from '@angular/router';
 import { ResultadoAccesoDTO } from './api/dto';
 import { USUARIOS_SIMULADOS } from './api/simulado/sesiones';
 import { SesionStore } from './auth/sesion.store';
-import { autenticado, esCliente, identidadPendiente, operacion, sinSesion } from './guardas';
+import {
+  algunaOperacion,
+  autenticado,
+  esCliente,
+  esDistribuidor,
+  identidadPendiente,
+  operacion,
+  sinSesion,
+} from './guardas';
 
-function ejecutar(guarda: ReturnType<typeof operacion>, sesion: ResultadoAccesoDTO | null) {
+function ejecutar(
+  guarda: ReturnType<typeof operacion> | typeof esDistribuidor,
+  sesion: ResultadoAccesoDTO | null,
+) {
   TestBed.resetTestingModule();
   TestBed.configureTestingModule({ providers: [provideRouter([])] });
   TestBed.inject(SesionStore).establecer(sesion);
@@ -35,8 +46,23 @@ describe('guardas', () => {
   });
 
   it('operacion exige la operación en la sesión', () => {
-    const g = operacion('MIGRAR_DATOS');
+    const g = operacion('GESTIONAR_EMPLEADOS');
     expect(ejecutar(g, USUARIOS_SIMULADOS.admin)).toBe(true);
     expect(ejecutar(g, USUARIOS_SIMULADOS.gestion)).toBe('/no-autorizado');
+  });
+
+  it('algunaOperacion acepta cualquiera de las indicadas', () => {
+    const g = algunaOperacion('CALCULAR_COMISIONES', 'REGISTRAR_CHEQUES');
+    expect(ejecutar(g, USUARIOS_SIMULADOS.gestion)).toBe(true);
+    expect(
+      ejecutar(g, { ...USUARIOS_SIMULADOS.gestion!, operaciones: ['REGISTRAR_CHEQUES'] }),
+    ).toBe(true);
+    expect(ejecutar(g, USUARIOS_SIMULADOS.admin)).toBe('/no-autorizado');
+  });
+
+  it('esDistribuidor solo deja pasar al distribuidor', () => {
+    expect(ejecutar(esDistribuidor, USUARIOS_SIMULADOS.distribuidor)).toBe(true);
+    expect(ejecutar(esDistribuidor, USUARIOS_SIMULADOS.cliente)).toBe('/no-autorizado');
+    expect(ejecutar(esCliente, USUARIOS_SIMULADOS.distribuidor)).toBe('/no-autorizado');
   });
 });

@@ -55,6 +55,7 @@
               <app-campos-personales
                 [form]="formPersonal"
                 [correo]="correo()"
+                [controlCorreo]="formCorreo.controls.correo"
                 [errores]="erroresPersonal.errores()"
               />
             </form>

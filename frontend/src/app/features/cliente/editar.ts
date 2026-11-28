@@ -7,7 +7,7 @@ import {
   signal,
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
-import { ReactiveFormsModule } from '@angular/forms';
+import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { CategoriaPerfil } from '../../core/api/clientes.api';
 import { ErrorApi } from '../../core/errores';
@@ -65,7 +65,14 @@ export class EditarPerfil implements OnInit {
 
   protected readonly formPersonal = crearFormPersonal();
   protected readonly formPago = crearFormPago();
-  protected readonly erroresPersonal = new ErroresCampo([this.formPersonal]);
+  /** RF-03: el correo del cliente PERSONAL es editable. */
+  protected readonly formCorreo = new FormGroup({
+    correo: new FormControl('', {
+      nonNullable: true,
+      validators: [Validators.required, Validators.email],
+    }),
+  });
+  protected readonly erroresPersonal = new ErroresCampo([this.formPersonal, this.formCorreo]);
   protected readonly erroresPago = new ErroresCampo([this.formPago]);
   protected readonly idPaquete = signal<number | null>(null);
   protected readonly idPlan = signal<number | null>(null);
@@ -81,6 +88,7 @@ export class EditarPerfil implements OnInit {
     await Promise.all([this.store.cargar(), this.cargarCatalogo()]);
     const p = this.store.perfil();
     if (!p) return;
+    this.formCorreo.controls.correo.setValue(p.correo);
     this.formPersonal.patchValue({
       nombre: p.nombre,
       telefono: p.telefono,
@@ -182,7 +190,12 @@ export class EditarPerfil implements OnInit {
   private armarCuerpo(categoria: CategoriaPerfil) {
     if (categoria === 'PERSONAL') {
       this.formPersonal.markAllAsTouched();
-      return this.formPersonal.invalid ? null : leerPersonal(this.formPersonal, false);
+      this.formCorreo.markAllAsTouched();
+      if (this.formPersonal.invalid || this.formCorreo.invalid) return null;
+      return {
+        ...leerPersonal(this.formPersonal, false),
+        correo: this.formCorreo.controls.correo.value.trim(),
+      };
     }
     if (categoria === 'PAGO') {
       this.formPago.markAllAsTouched();

@@ -13,7 +13,7 @@ from chibchaweb.dominio.errores import ValidacionError
 if TYPE_CHECKING:
     from chibchaweb.dominio.integraciones import ValidadorMedioPago
 
-_PATRON_CODIGO_POSTAL = re.compile(r"^[A-Za-z0-9]{4,10}$")  # RN-10
+_PATRON_CODIGO_POSTAL = re.compile(r"^[A-Za-z0-9-]{4,10}$")  # RN-10; admite el guion de códigos como GA-019
 _PATRON_CODIGO_SEGURIDAD = re.compile(r"^[0-9]{3,4}$")  # modelo: 3 o 4 dígitos (P-11)
 
 
@@ -76,8 +76,8 @@ class MedioPago(ABC):
         """Valida el medio de pago con el verificador externo."""
 
     @abstractmethod
-    def esta_vigente(self) -> bool:
-        """Indica si el medio puede usarse para cobrar."""
+    def esta_vigente(self, fecha: date | None = None) -> bool:
+        """Indica si el medio puede usarse para cobrar. Con ``fecha``, si sigue vigente ese día."""
 
     @abstractmethod
     def descripcion(self) -> str:
@@ -144,8 +144,14 @@ class TarjetaCredito(MedioPago):
         finally:
             self._codigo_seguridad = None  # RN-12: nunca se conserva
 
-    def esta_vigente(self) -> bool:
-        """Vigente si el vencimiento es ≥ al primer día del mes actual (RN-11 b)."""
+    def esta_vigente(self, fecha: date | None = None) -> bool:
+        """Sin ``fecha``: vigente si el vencimiento es ≥ al primer día del mes actual (RN-11 b).
+
+        Con ``fecha`` se usa el criterio de los procedimientos de la BD (RN-12): vencida si el vencimiento es
+        anterior a ese día.
+        """
+        if fecha is not None:
+            return self._vencimiento >= fecha
         return self._vencimiento >= hoy().replace(day=1)
 
     def descripcion(self) -> str:

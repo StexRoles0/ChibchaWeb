@@ -70,7 +70,7 @@ function montar(
     con?: Partial<ConsultasApi>;
   } = {},
   params: Record<string, string> = {},
-  usuario = USUARIOS_SIMULADOS.gestion,
+  usuario = USUARIOS_SIMULADOS.admin,
 ) {
   TestBed.configureTestingModule({
     providers: [
@@ -139,7 +139,7 @@ describe('M-11 Inicio de gestión', () => {
       null,
       { emp: { listar }, dis: { listar }, con: { basico: listar } },
       {},
-      { ...USUARIOS_SIMULADOS.gestion!, operaciones: ['GESTIONAR_EMPLEADOS'] },
+      { ...USUARIOS_SIMULADOS.admin!, operaciones: ['GESTIONAR_EMPLEADOS'] },
     );
     const f = TestBed.createComponent(InicioGestion);
     await f.whenStable();

@@ -1,4 +1,4 @@
-"""Modelos ORM de ChibchaWEB (D-03): una clase por tabla de ``docs/schema.sql``, con ``managed = False``.
+"""Modelos ORM de ChibchaWEB (D-03): una clase por tabla de ``database/01_create.sql``, con ``managed = False``.
 
 Solo los usan los mapeadores. No tienen lógica: describen las columnas para poder consultar con el ORM.
 Las columnas ``TIMESTAMP`` (sin zona) guardan la hora en UTC; ``MarcaTemporal`` convierte de y hacia
@@ -301,22 +301,8 @@ class ChequeOrm(models.Model):
 
 
 # --------------------------------------------------------------------------------------------------
-# Dominios web y soporte
+# Soporte técnico
 # --------------------------------------------------------------------------------------------------
-
-
-class SolicitudDominioOrm(models.Model):
-    id = models.AutoField(primary_key=True)
-    solicitante = _fk(ClienteOrm, "id_solicitante", related_name="solicitudes")
-    nombre = models.CharField(max_length=63)
-    extension = models.CharField(max_length=20)
-    fecha_solicitud = MarcaTemporal()
-    fecha_envio = MarcaTemporal(null=True)
-    estado = models.CharField(max_length=12)
-
-    class Meta:
-        managed = False
-        db_table = "solicitud_dominio"
 
 
 class TicketOrm(models.Model):
@@ -346,34 +332,3 @@ class MovimientoTicketOrm(models.Model):
     class Meta:
         managed = False
         db_table = "movimiento_ticket"
-
-
-# --------------------------------------------------------------------------------------------------
-# Migración
-# --------------------------------------------------------------------------------------------------
-
-
-class ProcesoMigracionOrm(models.Model):
-    id = models.AutoField(primary_key=True)
-    ejecutor = _fk(EmpleadoOrm, "id_ejecutor")
-    fecha_inicio = MarcaTemporal()
-    fecha_fin = MarcaTemporal(null=True)
-    estado = models.CharField(max_length=10)
-
-    class Meta:
-        managed = False
-        db_table = "proceso_migracion"
-
-
-class EntradaLogOrm(models.Model):
-    id = models.AutoField(primary_key=True)
-    proceso = _fk(ProcesoMigracionOrm, "id_proceso", related_name="entradas")
-    fecha = MarcaTemporal()
-    nivel = models.CharField(max_length=12)
-    mensaje = models.TextField()
-    identificador_legado = models.CharField(max_length=50, null=True)
-    tipo_registro = models.CharField(max_length=20, null=True)
-
-    class Meta:
-        managed = False
-        db_table = "entrada_log"

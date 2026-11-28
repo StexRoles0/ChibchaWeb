@@ -5,17 +5,20 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from django.db import transaction
+from django.conf import settings
+from django.db import connection, transaction
 from django.db.models import Q
+from django.db.models.functions import Lower
 
 from chibchaweb.dominio.cuentas import Cliente, Distribuidor, Empleado, TarjetaCredito, Usuario
 from chibchaweb.dominio.errores import NoEncontradoError, ValidacionError
 from chibchaweb.dominio.repositorios import RepositorioUsuario
 from chibchaweb.dominio.respaldo import GestorContingencia
 from chibchaweb.persistencia.mapeadores._cargador import (
+    ALGORITMO_PGP,
     RELACIONES_CLIENTE,
+    SQL_CIFRAR_NUMERO,
     Cargador,
-    cifrar_numero,
 )
 from chibchaweb.persistencia.mapeadores.base import (
     Mapeador,
@@ -150,8 +153,9 @@ class MapeadorUsuario(Mapeador[Usuario], RepositorioUsuario):
         texto = (filtro or "").strip()
         if not texto:
             return consulta
-        return consulta.filter(
-            Q(nombre__icontains=texto)
+        # RF-06: ``lower(nombre)`` coincide con el índice idx_usuario_nombre
+        return consulta.annotate(nombre_min=Lower("nombre")).filter(
+            Q(nombre_min__contains=texto.lower())
             | Q(correo__icontains=texto)
             | Q(empleado__documento__icontains=texto)
             | Q(distribuidor__documento__icontains=texto)
@@ -350,14 +354,7 @@ class MapeadorUsuario(Mapeador[Usuario], RepositorioUsuario):
             medio_obsoleto = actual.medio_pago_id
             self._insertar_tarjeta(medio)
         else:
-            algoritmo, cifrado = cifrar_numero(self._gestor, medio["numero"])
-            TarjetaCreditoOrm.objects.filter(medio_id=medio["id"]).update(
-                numero_cifrado=cifrado,
-                algoritmo_cifrado=algoritmo,
-                ultimos_digitos=medio["numero"][-4:],
-                vencimiento=a_fecha(medio["vencimiento"]),
-                franquicia_id=medio["id_franquicia"],
-            )
+            self._actualizar_tarjeta(medio)
         ClienteOrm.objects.filter(usuario_id=id).update(
             residencia_id=d["residencia"]["id"],
             facturacion_id=d["facturacion"]["id"],
@@ -380,16 +377,39 @@ class MapeadorUsuario(Mapeador[Usuario], RepositorioUsuario):
     def _insertar_tarjeta(self, m: dict[str, Any]) -> None:
         medio = MedioPagoOrm(tipo="TARJETA")
         medio.save(force_insert=True)
-        algoritmo, cifrado = cifrar_numero(self._gestor, m["numero"])
-        TarjetaCreditoOrm(
-            medio_id=medio.id,
-            numero_cifrado=cifrado,
-            algoritmo_cifrado=algoritmo,
-            ultimos_digitos=m["numero"][-4:],
-            vencimiento=a_fecha(m["vencimiento"]),
-            franquicia_id=m["id_franquicia"],
-        ).save(force_insert=True)
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "INSERT INTO tarjeta_credito (id, numero_cifrado, algoritmo_cifrado, ultimos_digitos, vencimiento, "
+                f"id_franquicia) VALUES (%s, {SQL_CIFRAR_NUMERO}, %s, %s, %s, %s)",
+                [
+                    medio.id,
+                    m["numero"],
+                    settings.CLAVE_PGP,
+                    ALGORITMO_PGP,
+                    m["numero"][-4:],
+                    a_fecha(m["vencimiento"]),
+                    m["id_franquicia"],
+                ],
+            )
         m["id"] = medio.id
+
+    @staticmethod
+    def _actualizar_tarjeta(m: dict[str, Any]) -> None:
+        """RNF-02: el número se cifra en la BD con pgcrypto (AES-256); el código de seguridad no se guarda."""
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"UPDATE tarjeta_credito SET numero_cifrado = {SQL_CIFRAR_NUMERO}, algoritmo_cifrado = %s, "
+                "ultimos_digitos = %s, vencimiento = %s, id_franquicia = %s WHERE id = %s",
+                [
+                    m["numero"],
+                    settings.CLAVE_PGP,
+                    ALGORITMO_PGP,
+                    m["numero"][-4:],
+                    a_fecha(m["vencimiento"]),
+                    m["id_franquicia"],
+                    m["id"],
+                ],
+            )
 
     @staticmethod
     def _insertar_cuenta(id_titular: int, c: dict[str, Any]) -> None:

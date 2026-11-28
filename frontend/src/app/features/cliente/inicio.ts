@@ -1,5 +1,8 @@
-import { ChangeDetectionStrategy, Component, inject, OnInit } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject, OnInit, signal } from '@angular/core';
+import { firstValueFrom } from 'rxjs';
 import { RouterLink } from '@angular/router';
+import { ClientesApi } from '../../core/api/clientes.api';
+import { ResumenDTO } from '../../core/api/dto';
 import { SesionStore } from '../../core/auth/sesion.store';
 import { EtiquetaEstado } from '../../shared/etiqueta-estado';
 import { fechaCorta, primerNombre } from '../../shared/formato';
@@ -50,6 +53,21 @@ import { PerfilStore } from './perfil.store';
         <p role="status">Cargando tu información…</p>
       }
 
+      @if (sitios().length > 0) {
+        <section class="tarjeta" aria-labelledby="mis-sitios">
+          <h2 id="mis-sitios">Mis sitios</h2>
+          <ul class="sitios">
+            @for (s of sitios(); track s.id) {
+              <li>
+                <span class="sitio">{{ s.titulo }}</span>
+                <span class="detalle">{{ s.subtitulo }}</span>
+                <app-etiqueta-estado [estado]="s.estado" />
+              </li>
+            }
+          </ul>
+        </section>
+      }
+
       <nav class="atajos" aria-label="Atajos">
         <a class="tarjeta atajo" routerLink="/cliente/perfil">
           <span class="ficha" aria-hidden="true">P</span>
@@ -59,11 +77,11 @@ import { PerfilStore } from './perfil.store';
           </span>
           <span class="flecha" aria-hidden="true">→</span>
         </a>
-        <a class="tarjeta atajo" routerLink="/cliente/dominios">
-          <span class="ficha" aria-hidden="true">D</span>
+        <a class="tarjeta atajo" routerLink="/cliente/contratar">
+          <span class="ficha" aria-hidden="true">H</span>
           <span>
-            <strong>Dominios</strong>
-            <span class="detalle">Solicitar el registro de un dominio propio</span>
+            <strong>Contratar hosting</strong>
+            <span class="detalle">Agregar otro sitio con el paquete y plan que prefieras</span>
           </span>
           <span class="flecha" aria-hidden="true">→</span>
         </a>
@@ -83,6 +101,9 @@ import { PerfilStore } from './perfil.store';
 export class InicioCliente implements OnInit {
   protected readonly store = inject(PerfilStore);
   private readonly sesion = inject(SesionStore);
+  private readonly clientesApi = inject(ClientesApi);
+  /** `GET /clientes/me/sitios`: todas las suscripciones, también las inactivas. */
+  protected readonly sitios = signal<ResumenDTO[]>([]);
   protected readonly fechaCorta = fechaCorta;
 
   protected saludo(): string {
@@ -91,5 +112,14 @@ export class InicioCliente implements OnInit {
 
   ngOnInit(): void {
     void this.store.cargar();
+    void this.cargarSitios();
+  }
+
+  private async cargarSitios(): Promise<void> {
+    try {
+      this.sitios.set(await firstValueFrom(this.clientesApi.sitios()));
+    } catch {
+      // la lista es un complemento: el resumen ya muestra el error de /clientes/me
+    }
   }
 }

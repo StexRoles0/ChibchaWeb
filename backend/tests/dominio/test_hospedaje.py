@@ -254,3 +254,46 @@ def test_cu_cli_03_setters_de_sitio_validan_como_el_constructor():
     with pytest.raises(ValidacionError) as e:
         sitio.plataforma = "UNIX"  # type: ignore[assignment]
     assert e.value.campo == "plataforma"
+
+
+# --- RF-07 y RF-08: autorización del cobro (la BD decide el resultado) -----------------------------
+
+
+@freeze_time("2026-11-16 15:00:00")
+def test_rf08_autorizar_cobro_devuelve_la_referencia_de_la_pasarela(cliente, nueva_suscripcion):
+    pasarela = PasarelaPagoFalsa()
+    s = nueva_suscripcion(cliente)
+    referencia = s.autorizar_cobro(pasarela)
+    assert referencia is not None and referencia.startswith("REF-")
+    assert pasarela.cobros[0][1] == Decimal("54.00")  # monto del primer periodo: oro semestral
+    assert s.fecha_corte == date(2026, 11, 16) and s.pagos == ()  # no cambia la suscripción: eso lo hace la BD
+
+
+@freeze_time("2026-11-16 15:00:00")
+def test_rf08_autorizar_cobro_rechazado_o_con_falla_devuelve_none(nuevo_cliente, nueva_tarjeta, nueva_suscripcion):
+    rechazada = nuevo_cliente(tarjeta=nueva_tarjeta(numero=VISA_RECHAZADA_PASARELA), id=1)
+    assert nueva_suscripcion(rechazada).autorizar_cobro(PasarelaPagoFalsa()) is None
+
+    class PasarelaCaida(PasarelaPagoFalsa):
+        def cobrar(self, medio, monto):
+            raise ConnectionError("sin red")
+
+    assert nueva_suscripcion(nuevo_cliente(correo="b@x.co", id=2)).autorizar_cobro(PasarelaCaida()) is None
+
+
+@freeze_time("2026-11-16 15:00:00")
+def test_rf08_autorizar_cobro_con_tarjeta_vencida_no_llama_a_pasarela(nuevo_cliente, nueva_tarjeta, nueva_suscripcion):
+    c = nuevo_cliente(tarjeta=nueva_tarjeta(vencimiento=date(2026, 1, 1)), id=1)
+    pasarela = PasarelaPagoFalsa()
+    assert nueva_suscripcion(c).autorizar_cobro(pasarela) is None and pasarela.cobros == []
+
+
+@freeze_time("2026-11-16 15:00:00")
+def test_rf08_la_vigencia_se_mide_contra_la_fecha_de_la_corrida(nuevo_cliente, nueva_tarjeta, nueva_suscripcion):
+    """Igual que pr_registrar_renovacion: vencida si el vencimiento es anterior a la fecha de la corrida."""
+    c = nuevo_cliente(tarjeta=nueva_tarjeta(vencimiento=date(2026, 11, 20)), id=1)
+    pasarela = PasarelaPagoFalsa()
+    s = nueva_suscripcion(c)
+    assert s.autorizar_cobro(pasarela, date(2026, 11, 20)) is not None  # el día del vencimiento aún sirve
+    assert s.autorizar_cobro(pasarela, date(2026, 11, 21)) is None
+    assert len(pasarela.cobros) == 1

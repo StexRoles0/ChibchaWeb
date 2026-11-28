@@ -24,12 +24,12 @@ from chibchaweb.dominio.errores import (
 
 if TYPE_CHECKING:
     from chibchaweb.dominio.cuentas.medios_pago import Direccion, MedioPago
-    from chibchaweb.dominio.facturacion import CategoriaDistribuidor, Comision
+    from chibchaweb.dominio.facturacion import Comision
     from chibchaweb.dominio.hospedaje import Suscripcion
     from chibchaweb.dominio.integraciones import IdentidadExterna, ValidadorMedioPago
 
 _PATRON_DOCUMENTO = re.compile(r"^[A-Za-z0-9-]{1,20}$")
-_PATRON_CODIGO_DISTRIBUIDOR = re.compile(r"^DIS-[A-Z0-9]{6}$")  # RN-15
+_PATRON_CODIGO_DISTRIBUIDOR = re.compile(r"^DIS-[A-Z0-9]{5,6}$")  # RN-15; el servicio genera 6, la semilla trae 5
 _PROVEEDOR_PREDETERMINADO = "Google"  # D-05
 
 
@@ -43,7 +43,7 @@ def _validar_correo(correo: str | None) -> str:
 def _validar_telefono(telefono: str | None) -> str:
     valor = (telefono or "").strip()
     if not PATRON_TELEFONO.match(valor):
-        raise ValidacionError("telefono", "El teléfono solo admite dígitos y espacios (máx. 20)")
+        raise ValidacionError("telefono", "El teléfono solo admite dígitos, espacios y un + inicial (máx. 20)")
     return valor
 
 
@@ -219,12 +219,6 @@ class Cliente(Usuario):
         if residencia is facturacion:
             raise ValidacionError("facturacion", "La dirección de facturación debe ser distinta de la de residencia")
 
-    # RN-05: el cliente no puede cambiar el correo verificado.
-    @Usuario.correo.setter
-    def correo(self, valor: str) -> None:
-        if _validar_correo(valor) != self._correo:
-            raise ReglaNegocioError("El cliente no puede cambiar su correo verificado")
-
     @property
     def residencia(self) -> Direccion:
         return self._residencia
@@ -353,7 +347,7 @@ class Empleado(Usuario):
 
 
 class Distribuidor(Usuario):
-    """Usuario que refiere clientes a cambio de una comisión. No se autentica."""
+    """Usuario que refiere clientes a cambio de una comisión. Inicia sesión en su portal (RF-11)."""
 
     _inactivo_inmodificable = True
 
@@ -375,7 +369,7 @@ class Distribuidor(Usuario):
         self._documento = _validar_documento(documento)
         codigo = (codigo or "").strip()
         if not _PATRON_CODIGO_DISTRIBUIDOR.match(codigo):
-            raise ValidacionError("codigo", "El código debe tener la forma DIS- y 6 caracteres alfanuméricos")
+            raise ValidacionError("codigo", "El código debe tener la forma DIS- y 5 o 6 caracteres alfanuméricos")
         self._codigo = codigo
         self._referidos: list[Cliente] = list(referidos or [])
         self._comisiones: list[Comision] = list(comisiones or [])
@@ -403,7 +397,7 @@ class Distribuidor(Usuario):
         return tuple(self._comisiones)
 
     def es_autenticable(self) -> bool:
-        return False
+        return True  # RF-11: el distribuidor inicia sesión en su portal
 
     def agregar_referido(self, cliente: Cliente) -> None:
         if not any(misma_entidad(c, cliente) for c in self._referidos):
@@ -415,16 +409,6 @@ class Distribuidor(Usuario):
     def agregar_comision(self, comision: Comision) -> None:
         if not any(misma_entidad(c, comision) for c in self._comisiones):
             self._comisiones.append(comision)
-
-    def determinar_categoria(self, categorias: list[CategoriaDistribuidor]) -> CategoriaDistribuidor:
-        """Recorre las estrategias y devuelve la que aplica a su cantidad de referidos (RN-19)."""
-        if not categorias:
-            raise ReglaNegocioError("Se necesita al menos una categoría de distribuidor")
-        cantidad = self.cantidad_referidos()
-        for categoria in categorias:
-            if categoria.aplica_a(cantidad):
-                return categoria
-        raise ReglaNegocioError(f"Ninguna categoría aplica a {cantidad} referidos")
 
 
 # --------------------------------------------------------------------------------------------------

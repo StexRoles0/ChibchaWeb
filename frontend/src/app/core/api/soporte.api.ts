@@ -40,6 +40,13 @@ export class SoporteApi {
     });
   }
 
+  /** `GET /tickets/bandeja?nivel=1|2|3` (ATENDER_TICKETS): del más antiguo al más reciente. */
+  bandeja(nivel: number): Observable<ResumenDTO[]> {
+    return this.http.get<ResumenDTO[]>(`${this.base}/tickets/bandeja`, {
+      params: new HttpParams().set('nivel', nivel),
+    });
+  }
+
   /** `GET /tickets/{id}` → `consultarDetalle(TICKET, id)` (ATENDER_TICKETS). */
   detalle(id: number): Observable<DetalleDTO> {
     return this.http.get<DetalleDTO>(`${this.base}/tickets/${id}`);

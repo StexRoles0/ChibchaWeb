@@ -267,6 +267,21 @@ class Suscripcion:
     def suspender(self) -> None:
         self._activa = False
 
+    def autorizar_cobro(self, pasarela: PasarelaPago, fecha: date | None = None) -> str | None:
+        """RF-07 y RF-08: pide a la pasarela la autorización del periodo y devuelve la referencia.
+
+        Devuelve ``None`` (el procedimiento de la BD lo trata como cobro rechazado) si la franquicia rechaza, si la
+        pasarela falla o si la tarjeta está vencida; en ese último caso ni siquiera se llama a la pasarela.
+        """
+        medio = self._titular.medio_pago
+        if not medio.esta_vigente(fecha):
+            return None
+        try:
+            referencia = (pasarela.cobrar(medio, self.monto_del_periodo()) or "").strip()
+        except Exception:  # falla del procesador: el cargo no se completó
+            return None
+        return referencia or None
+
     def cobrar(self, pasarela: PasarelaPago) -> Pago:
         """RN-03: cobra el periodo; EXITOSO avanza el corte, FALLIDO no lo mueve ni detiene el lote."""
         self._exigir_activa()

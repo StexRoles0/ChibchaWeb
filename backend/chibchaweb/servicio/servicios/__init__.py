@@ -1,4 +1,4 @@
-"""Los 11 servicios de la aplicación (DC-SRV-01). Solo dependen del dominio (D-01, P-02).
+"""Los 9 servicios de la aplicación (DC-SRV-01). Solo dependen del dominio (D-01, P-02).
 
 Cada servicio recibe por constructor repositorios (``Repositorio*``), interfaces de integración,
 ``GestorContingencia`` o ``UnidadDeTrabajo``; nunca mapeadores. La lógica de negocio vive en el dominio: el
@@ -16,10 +16,8 @@ from chibchaweb.servicio.servicios.comisiones import ServicioComisiones
 from chibchaweb.servicio.servicios.consultas import ServicioConsultas
 from chibchaweb.servicio.servicios.contingencia import ServicioContingencia
 from chibchaweb.servicio.servicios.distribuidores import ServicioDistribuidores
-from chibchaweb.servicio.servicios.dominios import ServicioDominios
 from chibchaweb.servicio.servicios.empleados import ServicioEmpleados
 from chibchaweb.servicio.servicios.facturacion import ServicioFacturacion
-from chibchaweb.servicio.servicios.migracion import ServicioMigracion
 from chibchaweb.servicio.servicios.soporte import ServicioSoporte
 
 __all__ = [
@@ -30,10 +28,8 @@ __all__ = [
     "ServicioConsultas",
     "ServicioContingencia",
     "ServicioDistribuidores",
-    "ServicioDominios",
     "ServicioEmpleados",
     "ServicioFacturacion",
-    "ServicioMigracion",
     "ServicioSoporte",
     "TipoEntidad",
 ]

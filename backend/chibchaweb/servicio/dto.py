@@ -13,14 +13,17 @@ from datetime import date
 from chibchaweb.dominio.soporte import CategoriaTicket  # reexportada: la web no importa el dominio
 
 __all__ = [
+    "CalculoComisionesDTO",
     "CategoriaPerfil",
     "CategoriaTicket",
+    "ChequeDTO",
+    "ComisionDTO",
     "DatosClienteDTO",
     "DetalleDTO",
     "DistribuidorDTO",
     "EmpleadoDTO",
     "ResultadoAccesoDTO",
-    "ResultadoMigracionDTO",
+    "ResultadoCargaDTO",
     "ResumenDTO",
     "TipoEntidad",
 ]
@@ -54,7 +57,7 @@ class ResultadoAccesoDTO:
     registrado: bool
     nombre: str
     correo: str
-    tipo_usuario: str
+    tipo_usuario: str  # 'CLIENTE', 'EMPLEADO', 'DISTRIBUIDOR' o '' (visitante sin registrar)
     id_usuario: int | None = None
     rol: str | None = None
     operaciones: tuple[str, ...] = ()
@@ -137,10 +140,51 @@ class DetalleDTO:
 
 
 @dataclass(frozen=True)
-class ResultadoMigracionDTO:
-    """Resultado de la simulación de la migración; cada entrada es ``"NIVEL|tipo|idLegado|mensaje"``."""
+class ChequeDTO:
+    """Cheque de una comisión (RF-10). Los montos son texto decimal."""
 
-    id_proceso: int
-    validos: int
-    invalidos: int
-    entradas: tuple[str, ...] = ()
+    numero: str
+    fecha_emision: str  # AAAA-MM-DD
+    monto: str
+
+
+@dataclass(frozen=True)
+class ComisionDTO:
+    """Comisión liquidada de un distribuidor (``ComisionBD`` del contrato, RF-09 a RF-11). Montos como texto."""
+
+    id: int
+    id_distribuidor: int
+    distribuidor: str
+    codigo: str
+    mes: str  # AAAA-MM
+    fecha_inicio: str
+    fecha_fin: str
+    clientes_referidos: int
+    categoria: str  # 'BASICO' | 'PREMIUM', la asigna el trigger RN-11
+    porcentaje: str
+    base: str
+    monto: str
+    pagada: bool
+    cheque: ChequeDTO | None = None
+
+
+@dataclass(frozen=True)
+class CalculoComisionesDTO:
+    """Resultado de ``POST /comisiones/calculo``: ``liquidadas`` es la cantidad de comisiones del mes."""
+
+    mes: str
+    liquidadas: int
+
+
+@dataclass(frozen=True)
+class ResultadoCargaDTO:
+    """Resultado de la carga de pagos (RF-08): renovaciones por resultado y suscripciones con error."""
+
+    exitosos: int = 0
+    fallidos: int = 0
+    tarjetas_vencidas: int = 0
+    errores: int = 0
+
+    @property
+    def procesados(self) -> int:
+        return self.exitosos + self.fallidos + self.tarjetas_vencidas

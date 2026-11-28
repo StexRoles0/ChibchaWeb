@@ -14,6 +14,8 @@ x-entorno-backend: &entorno-backend
   OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
   OIDC_DISCOVERY_URL: ${OIDC_DISCOVERY_URL:-https://accounts.google.com/.well-known/openid-configuration}
   RUTA_DOCS: /docs
+  RUTA_BD: /database
+  CLAVE_PGP: ${CLAVE_PGP:-chibcha-demo-2026}
   TZ: America/Bogota
 
 services:
@@ -24,13 +26,18 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-chibchaweb}
       POSTGRES_USER: ${POSTGRES_USER:-chibcha}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-chibcha123}
+    # Puerto publicado en el host para clientes externos (DBeaver, psql):
+    #   host localhost · puerto ${POSTGRES_PORT:-5433} · BD chibchaweb · usuario chibcha · clave chibcha123
     ports:
-      - "5433:5432"
+      - "${POSTGRES_PORT:-5433}:5432"
     volumes:
-      - datos_pg16:/var/lib/postgresql/data
-      # Solo se ejecutan cuando el volumen está vacío (primer arranque)
-      - ./docs/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
-      - ./docs/seed_dev.sql:/docker-entrypoint-initdb.d/02_seed.sql:ro
+      # Volumen propio de la rama de BD: el de FIS (datos_pg16) se conserva sin tocar
+      - datos_bd:/var/lib/postgresql/data
+      # Scripts de Bases de Datos Avanzadas. Solo se ejecutan con el volumen vacío (primer arranque).
+      - ./database/01_create.sql:/docker-entrypoint-initdb.d/01_create.sql:ro
+      - ./database/02_datos.sql:/docker-entrypoint-initdb.d/02_datos.sql:ro
+      - ./database/03_procedimientos_triggers.sql:/docker-entrypoint-initdb.d/03_procedimientos_triggers.sql:ro
+      - ./database/05_roles.sql:/docker-entrypoint-initdb.d/05_roles.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -49,6 +56,7 @@ services:
     volumes:
       - ./backend:/app
       - ./docs:/docs:ro
+      - ./database:/database:ro
     depends_on:
       db:
         condition: service_healthy
@@ -93,10 +101,11 @@ services:
     volumes:
       - ./backend:/app
       - ./docs:/docs:ro
+      - ./database:/database:ro
     depends_on:
       db:
         condition: service_healthy
 
 volumes:
-  datos_pg16:
+  datos_bd:
   node_modules_front:

@@ -1,19 +1,39 @@
-"""RT04: ``/contingencia/*`` (api.md §Contingencia) con PostgreSQL y el archivo de respaldo real (en tmp_path)."""
+"""RT04: ``/contingencia/*`` con PostgreSQL y el archivo de respaldo real (en tmp_path).
+
+La contingencia sigue en el código, pero ningún rol de ``database/02_datos.sql`` tiene ``GESTIONAR_CONTINGENCIA``: las
+pruebas crean un rol propio con esa operación y un empleado que lo tenga (la fixture ``admin`` de este módulo).
+"""
 
 import json
 from contextlib import contextmanager
 from unittest import mock
 
 import pytest
-from django.db import OperationalError
+from django.db import OperationalError, connection
 
 from config.contenedor import contenedor
-from tests.web.conftest import BASE, assert_error
+from tests.web.conftest import BASE, CORREO_ADMIN, assert_error, empleado_en_sesion
 
 PENDIENTES = f"{BASE}/contingencia/pendientes"
 ALGORITMO = f"{BASE}/contingencia/algoritmo"
 SINCRONIZACION = f"{BASE}/contingencia/sincronizacion"
 ME = f"{BASE}/clientes/me"
+
+
+@pytest.fixture
+def admin():
+    """Empleado con ``GESTIONAR_CONTINGENCIA``: ningún rol de la semilla la tiene, se crea uno solo para la prueba."""
+    with connection.cursor() as cursor:
+        cursor.execute("INSERT INTO rol (nombre) VALUES ('Contingencia de prueba') RETURNING id")
+        (id_rol,) = cursor.fetchone()
+        cursor.execute("INSERT INTO rol_operacion (id_rol, operacion) VALUES (%s, 'GESTIONAR_CONTINGENCIA')", [id_rol])
+        cursor.execute(
+            "INSERT INTO usuario (tipo, nombre, correo) VALUES ('EMPLEADO', 'Operador', 'operador@chibchaweb.co') "
+            "RETURNING id"
+        )
+        (id_usuario,) = cursor.fetchone()
+        cursor.execute("INSERT INTO empleado (id, documento, id_rol) VALUES (%s, 'OP-1', %s)", [id_usuario, id_rol])
+    return empleado_en_sesion("operador@chibchaweb.co")
 
 
 @contextmanager
@@ -132,25 +152,27 @@ def test_d27_evento_usuario_actualizar_malformado_es_422_y_no_reinserta_nada(adm
     assert len(admin.get(PENDIENTES).json()) == 2  # medio intacto
 
 
-def test_d27_solicitud_que_rompe_un_check_es_422_y_tras_corregir_el_respaldo_se_sincroniza(admin, evento_pendiente):
+def test_d27_comision_que_rompe_un_check_es_422_y_tras_corregir_el_respaldo_se_sincroniza(admin, evento_pendiente):
+    from chibchaweb.persistencia.modelos_orm import ComisionOrm
+
     gestor = contenedor().gestor
     corregido_usuario = json.loads(gestor.recuperar_pendientes()[0].partition("|")[2])
-    id_cliente = corregido_usuario["id"]
     malo = {
-        "_operacion": "insertar", "id": None, "id_solicitante": id_cliente, "nombre": "x", "extension": "co",
-        "estado": "ENVIADA", "fecha_solicitud": "2026-01-01T00:00:00-05:00", "fecha_envio": None,
+        "_operacion": "insertar", "id": None, "id_beneficiario": 1, "fecha_inicio": "2026-07-15",
+        "fecha_fin": "2026-07-31", "clientes_referidos": 1, "nombre_categoria": "BASICO", "porcentaje": "0.10",
+        "ids_pagos_base": [], "cheque": None,
     }  # fmt: skip
-    _con_evento_extra(gestor, "SolicitudDominio.insertar", malo)
+    _con_evento_extra(gestor, "Comision.insertar", malo)  # CHECK de RN-09: la comisión empieza el día 1
     assert_error(admin.post(SINCRONIZACION, {}, format="json"), 422, "REGLA_NEGOCIO")
     assert len(admin.get(PENDIENTES).json()) == 2
-    assert contenedor().solicitudes.buscar_por_solicitante(id_cliente) == []
-    # el administrador corrige el respaldo (la solicitud enviada lleva su fecha de envío) y reintenta
+    assert not ComisionOrm.objects.filter(fecha_inicio="2026-07-15").exists()
+    # el administrador corrige el respaldo (la comisión empieza el día 1) y reintenta
     gestor.medio.limpiar()
     gestor.respaldar("Usuario.actualizar", json.dumps(corregido_usuario))
-    _con_evento_extra(gestor, "SolicitudDominio.insertar", malo | {"fecha_envio": "2026-01-02T00:00:00-05:00"})
+    _con_evento_extra(gestor, "Comision.insertar", malo | {"fecha_inicio": "2026-07-01"})
     assert admin.post(SINCRONIZACION, {}, format="json").json() == {"sincronizados": 2}
     assert nombre_de(evento_pendiente) == "Laura Nueva"
-    assert len(contenedor().solicitudes.buscar_por_solicitante(id_cliente)) == 1
+    assert ComisionOrm.objects.filter(beneficiario_id=1, fecha_inicio="2026-07-01").exists()
     assert admin.get(PENDIENTES).json() == []
 
 
@@ -166,7 +188,8 @@ def test_sincronizar_con_la_bd_caida_es_503_y_el_respaldo_queda_intacto(admin, e
     [("get", PENDIENTES, None), ("put", ALGORITMO, {"nombre": "AES"}), ("post", SINCRONIZACION, {})],
 )
 def test_solo_gestionar_contingencia(anonimo, gestion, soporte, cliente_http, verbo, ruta, cuerpo):
-    for http in (gestion, soporte, cliente_http):
+    administrador = empleado_en_sesion(CORREO_ADMIN)  # el Administrador de la semilla no tiene esta operación
+    for http in (administrador, gestion, soporte, cliente_http):
         assert_error(getattr(http, verbo)(ruta, cuerpo, format="json"), 403, "SIN_PERMISO")
     assert_error(getattr(anonimo, verbo)(ruta, cuerpo, format="json"), 401, "NO_AUTENTICADO")
 
@@ -207,16 +230,32 @@ def test_d32_registro_que_cae_en_la_primera_escritura_deja_un_evento_con_usuario
     assert admin.post(SINCRONIZACION, {}, format="json").json() == {"sincronizados": 1}  # autosuficiente
     from chibchaweb.persistencia.modelos_orm import SuscripcionOrm
 
-    assert SuscripcionOrm.objects.filter(sitio__subdominio="tiendalaura.chibchaweb.com").exists()
+    assert SuscripcionOrm.objects.filter(sitio__subdominio="tiendalaura.chibchaweb.co").exists()
 
 
-def test_d32_registro_que_cae_tras_insertar_al_cliente_responde_503_sin_evento_y_sin_filas(admin):
-    from chibchaweb.persistencia.modelos_orm import SitioWebOrm, UsuarioOrm
+@contextmanager
+def bd_sin_procedimiento(nombre):
+    """La conexión se pierde justo al llamar ``CALL <nombre>``: el usuario ya se había escrito en la petición."""
+    from django.db.backends.utils import CursorWrapper
 
-    with bd_sin_escrituras_en(SitioWebOrm):  # el usuario ya se escribió; falla la suscripción
+    ejecutar = CursorWrapper.execute
+
+    def execute(self, sql, params=None):
+        if str(sql).startswith(f"CALL {nombre}"):
+            raise OperationalError("sin BD")
+        return ejecutar(self, sql, params)
+
+    with mock.patch.object(CursorWrapper, "execute", execute):
+        yield
+
+
+def test_d32_registro_que_cae_al_contratar_responde_503_sin_evento_y_sin_filas(admin):
+    from chibchaweb.persistencia.modelos_orm import UsuarioOrm
+
+    with bd_sin_procedimiento("pr_contratar_hosting"):  # el usuario ya se escribió; falla pr_contratar_hosting
         r = _registrar("segundo@correo.co")
     assert_error(r, 503, "CONTINGENCIA")
-    assert "no quedó respaldada" in r.json()["mensaje"]
+    assert "no se aplicó" in r.json()["mensaje"]
     assert admin.get(PENDIENTES).json() == []  # sin evento huérfano que bloquee el respaldo
     assert not UsuarioOrm.objects.filter(correo="segundo@correo.co").exists()  # el rollback dejó la BD coherente
     assert admin.post(SINCRONIZACION, {}, format="json").json() == {"sincronizados": 0}

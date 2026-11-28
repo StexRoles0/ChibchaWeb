@@ -7,7 +7,7 @@ import {
   signal,
   computed,
 } from '@angular/core';
-import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toObservable, toSignal } from '@angular/core/rxjs-interop';
 import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import {
@@ -17,7 +17,6 @@ import {
   map,
   merge,
   of,
-  startWith,
   Subject,
   switchMap,
   tap,
@@ -29,15 +28,15 @@ import { Campo } from '../../shared/campo';
 import { etiquetaCategoria } from '../../shared/categoria-ticket';
 import { campoDelError, ErroresCampo } from '../../shared/errores-formulario';
 import { EtiquetaEstado } from '../../shared/etiqueta-estado';
-import { fechaHoraCorta, fechaLarga, hoyIso } from '../../shared/formato';
+import { fechaHoraCorta } from '../../shared/formato';
 import { noVacio } from '../../shared/formularios/validadores';
 import { aTicket, nivelSiguiente, Ticket } from './ticket';
 
 type CargaDetalle = { ticket: Ticket } | { error: ErrorApi } | null;
 
 /**
- * M-17 · Bandeja de tickets (CU-SOP-02, CU-SOP-03). Lista del día a la izquierda
- * (`GET /tickets/diarios?fecha=`); al elegir uno, el detalle con movimientos, observación
+ * M-17 · Bandeja de tickets por nivel (RF-13). Lista a la izquierda
+ * (`GET /tickets/bandeja?nivel=`, del más antiguo al más reciente); al elegir uno, el detalle con movimientos, observación
  * obligatoria y *Marcar resuelto* / *Escalar de nivel* (`POST /tickets/{id}/enrutamiento`).
  */
 @Component({
@@ -48,16 +47,27 @@ type CargaDetalle = { ticket: Ticket } | { error: ErrorApi } | null;
     <section class="pagina">
       <div class="encabezado-pagina">
         <div>
-          <h1>Tickets del día</h1>
+          <h1>Bandeja de tickets</h1>
           <p class="subtitulo">
-            {{ esHoy() ? 'Creados hoy' : 'Creados ese día' }} y abiertos de días anteriores ·
-            {{ fechaTexto() }}
+            Abiertos y escalados del nivel {{ nivel() }}, del más antiguo al más reciente.
           </p>
         </div>
-        <div class="campo selector-fecha">
-          <label for="fecha">Fecha</label>
-          <input id="fecha" type="date" [formControl]="fecha" [max]="hoy" />
-        </div>
+      </div>
+
+      <div class="pestanas" role="tablist" aria-label="Nivel de servicio">
+        @for (n of niveles; track n) {
+          <button
+            type="button"
+            role="tab"
+            class="pestana"
+            [id]="'nivel-' + n"
+            [class.activa]="n === nivel()"
+            [attr.aria-selected]="n === nivel()"
+            (click)="elegirNivel(n)"
+          >
+            Nivel {{ n }}
+          </button>
+        }
       </div>
 
       <div class="columnas">
@@ -75,7 +85,10 @@ type CargaDetalle = { ticket: Ticket } | { error: ErrorApi } | null;
             <div class="envoltura">
               <table>
                 <caption class="solo-lector">
-                  Tickets del día
+                  Tickets del nivel
+                  {{
+                    nivel()
+                  }}
                 </caption>
                 <thead>
                   <tr>
@@ -102,7 +115,7 @@ type CargaDetalle = { ticket: Ticket } | { error: ErrorApi } | null;
                     </tr>
                   } @empty {
                     <tr>
-                      <td class="vacio" colspan="4">No hay tickets para esta fecha.</td>
+                      <td class="vacio" colspan="4">No hay tickets en este nivel.</td>
                     </tr>
                   }
                 </tbody>
@@ -208,8 +221,25 @@ type CargaDetalle = { ticket: Ticket } | { error: ErrorApi } | null;
     </section>
   `,
   styles: `
-    .selector-fecha {
-      min-width: 190px;
+    .pestanas {
+      display: flex;
+      gap: 8px;
+    }
+    .pestana {
+      min-height: 44px;
+      padding: 0 20px;
+      font: inherit;
+      font-weight: 600;
+      color: var(--tinta-2);
+      cursor: pointer;
+      background: var(--blanco, #fff);
+      border: 1px solid var(--linea);
+      border-radius: 10px;
+    }
+    .pestana.activa {
+      color: var(--verde);
+      background: var(--verde-claro);
+      border-color: var(--verde-2);
     }
     .columnas {
       display: grid;
@@ -342,13 +372,9 @@ export class Bandeja implements OnInit {
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
 
-  protected readonly hoy = hoyIso();
-  protected readonly fecha = new FormControl(this.hoy, { nonNullable: true });
-  private readonly fechaElegida = toSignal(this.fecha.valueChanges.pipe(startWith(this.hoy)), {
-    initialValue: this.hoy,
-  });
-  protected readonly esHoy = computed(() => this.fechaElegida() === this.hoy);
-  protected readonly fechaTexto = computed(() => fechaLarga(this.fechaElegida() || this.hoy));
+  protected readonly niveles = [1, 2, 3] as const;
+  protected readonly nivel = signal<1 | 2 | 3>(1);
+  private readonly nivel$ = toObservable(this.nivel);
 
   /** Identificador de la ruta `/soporte/tickets/:id`. */
   private readonly id$ = this.route.paramMap.pipe(
@@ -394,19 +420,15 @@ export class Bandeja implements OnInit {
   protected readonly errorAccion = signal<string | null>(null);
 
   ngOnInit(): void {
-    // Lista: cambia con la fecha o al refrescar.
-    merge(
-      this.fecha.valueChanges.pipe(startWith(this.hoy), distinctUntilChanged()),
-      this.refrescoLista.pipe(map(() => this.fecha.value)),
-    )
+    // Lista: cambia con el nivel o al refrescar.
+    merge(this.nivel$, this.refrescoLista.pipe(map(() => this.nivel())))
       .pipe(
-        map((f) => f || this.hoy),
         tap(() => {
           this.cargandoLista.set(true);
           this.errorLista.set(null);
         }),
-        switchMap((f) =>
-          this.api.diarios(f).pipe(
+        switchMap((n) =>
+          this.api.bandeja(n).pipe(
             catchError((e: ErrorApi) => {
               this.errorLista.set(e.mensaje);
               return of<ResumenDTO[]>([]);
@@ -450,6 +472,12 @@ export class Bandeja implements OnInit {
         this.carga.set(c);
         this.cargandoDetalle.set(false);
       });
+  }
+
+  protected elegirNivel(n: 1 | 2 | 3): void {
+    if (n === this.nivel()) return;
+    this.nivel.set(n);
+    if (this.id() !== null) void this.router.navigate(['/soporte/bandeja']);
   }
 
   protected recargarLista(): void {

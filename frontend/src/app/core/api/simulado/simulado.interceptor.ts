@@ -3,10 +3,9 @@ import { mergeMap, of, throwError, timer } from 'rxjs';
 import { delay } from 'rxjs/operators';
 import { environment } from '../../../../environments/environment';
 import { accesoSimulado } from './acceso.simulado';
-import { adminSimulado } from './admin.simulado';
 import { catalogoSimulado } from './catalogo.simulado';
 import { clientesSimulado } from './clientes.simulado';
-import { dominiosSimulado } from './dominios.simulado';
+import { comisionesSimulado } from './comisiones.simulado';
 import { gestionSimulado } from './gestion.simulado';
 import { soporteSimulado } from './soporte.simulado';
 import { ErrorSim, ManejadorSim } from './tipos';
@@ -16,9 +15,8 @@ const MANEJADORES: ManejadorSim[] = [
   catalogoSimulado,
   clientesSimulado,
   gestionSimulado,
-  dominiosSimulado,
+  comisionesSimulado,
   soporteSimulado,
-  adminSimulado,
 ];
 
 /** Respuestas simuladas para trabajar sin backend. Solo actúa si environment.simularApi. */

@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from chibchaweb.dominio.cuentas import Cliente
 from chibchaweb.dominio.errores import (
+    DuplicadoError,
     NoEncontradoError,
     ValidacionError,
 )
-from chibchaweb.dominio.hospedaje import Suscripcion
+from chibchaweb.dominio.hospedaje import SitioWeb, Suscripcion
 from chibchaweb.dominio.integraciones import (
+    PasarelaPago,
     ValidadorMedioPago,
 )
 from chibchaweb.dominio.repositorios import (
@@ -16,6 +18,7 @@ from chibchaweb.dominio.repositorios import (
     RepositorioSuscripcion,
     RepositorioUsuario,
 )
+from chibchaweb.servicio._tiempo import hoy
 from chibchaweb.servicio.dto import (
     CategoriaPerfil,
     DatosClienteDTO,
@@ -41,11 +44,13 @@ class ServicioClientes:
     def __init__(
         self,
         validador: ValidadorMedioPago,
+        pasarela: PasarelaPago,
         usuarios: RepositorioUsuario,
         catalogo: RepositorioCatalogo,
         suscripciones: RepositorioSuscripcion,
     ):
         self._validador = validador
+        self._pasarela = pasarela
         self._usuarios = usuarios
         self._catalogo = catalogo
         self._suscripciones = suscripciones
@@ -64,6 +69,11 @@ class ServicioClientes:
     def _modificar_personal(self, cliente: Cliente, datos: DatosClienteDTO) -> None:
         if datos.nombre is not None:
             cliente.nombre = datos.nombre
+        if datos.correo is not None and datos.correo.strip().lower() != cliente.correo:  # RF-03
+            otro = self._usuarios.buscar_por_correo(datos.correo)
+            if otro is not None and otro.id != cliente.id:
+                raise DuplicadoError("correo", "Ya existe un usuario con ese correo")
+            cliente.correo = datos.correo  # el dominio valida el formato
         if datos.telefono is not None:
             cliente.telefono = datos.telefono
         if any((datos.linea_residencia, datos.ciudad_residencia, datos.codigo_postal_residencia)):
@@ -120,6 +130,30 @@ class ServicioClientes:
             if suscripcion.id == id_suscripcion:
                 return suscripcion
         raise NoEncontradoError("La suscripción no pertenece al cliente")
+
+    def contratar_hosting(
+        self, id_cliente: int, sitio: str | None, plataforma: str | None, id_paquete: int | None, id_plan: int | None
+    ) -> str:
+        """RF-07. Contrata otro sitio para el cliente y devuelve su subdominio completo.
+
+        Valida la forma de los datos (422 VALIDACION), pide la autorización a la pasarela por el monto del primer
+        periodo y llama ``pr_contratar_hosting``. Las reglas de la BD (cliente inactivo, tarjeta vencida, subdominio
+        repetido, cobro rechazado) llegan como ``ReglaNegocioError`` con el mensaje de PostgreSQL.
+        """
+        cliente = _como_cliente(self._usuarios.buscar_por_id(id_cliente))
+        nuevo_sitio = SitioWeb(_subdominio(sitio), _plataforma(plataforma))
+        paquete = _buscar_paquete(self._catalogo, id_paquete)
+        plan = _buscar_plan(self._catalogo, id_plan)
+        referencia = Suscripcion(cliente, nuevo_sitio, paquete, plan, hoy()).autorizar_cobro(self._pasarela)
+        self._suscripciones.contratar_hosting(
+            id_cliente,
+            nuevo_sitio.subdominio,
+            nuevo_sitio.plataforma.value,
+            paquete.id,
+            plan.id,
+            referencia,  # type: ignore[arg-type]
+        )
+        return nuevo_sitio.subdominio
 
     def eliminar_perfil(self, id_cliente: int) -> None:
         """CU-CLI-02. Inactiva al cliente y suspende sus suscripciones (RN-09). Es idempotente."""

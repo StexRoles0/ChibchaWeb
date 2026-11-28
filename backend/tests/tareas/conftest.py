@@ -1,11 +1,13 @@
-"""Fixtures de los management commands (D-09): ``call_command`` contra PostgreSQL con adaptadores simulados."""
+"""Fixtures de los management commands (D-09): ``call_command`` contra PostgreSQL con adaptadores simulados.
+
+Los comandos llaman procedimientos de la BD que usan la fecha del servidor de PostgreSQL (``current_date``); por eso
+las pruebas no congelan el reloj: pasan ``--fecha`` o ``--mes`` explícitos, y los datos son los de
+``database/02_datos.sql`` (referencia: 2026-11-02).
+"""
 
 import pytest
-from freezegun import freeze_time
 
 from config.contenedor import contenedor
-
-HOY = "2026-12-01 10:00:00-05:00"
 
 
 def pytest_collection_modifyitems(items):
@@ -21,10 +23,3 @@ def _contenedor_limpio(settings, tmp_path):
     contenedor.cache_clear()
     yield
     contenedor.cache_clear()
-
-
-@pytest.fixture(autouse=True)
-def _hoy_fijo():
-    """Los registros nacen con corte = hoy (RN-04): todo el módulo corre el 1 de diciembre de 2026."""
-    with freeze_time(HOY):
-        yield

@@ -5,8 +5,8 @@ export interface ResultadoAccesoDTO {
   idUsuario?: number;
   nombre: string;
   correo: string;
-  tipoUsuario: 'CLIENTE' | 'EMPLEADO' | '';
-  rol?: 'Gestión' | 'Soporte' | 'Administrador';
+  tipoUsuario: 'CLIENTE' | 'EMPLEADO' | 'DISTRIBUIDOR' | '';
+  rol?: 'Gestión' | 'Soporte' | 'Administrador' | 'Facturación' | 'Comercial';
   operaciones: string[];
 }
 
@@ -31,6 +31,8 @@ export interface DatosClienteDTO {
   idSuscripcion?: number;
   /** Solo PATCH PERSONAL y registro */
   nombre?: string;
+  /** Solo PATCH PERSONAL (RF-03): el correo es editable; 409 DUPLICADO campo `correo`. */
+  correo?: string;
 }
 
 export interface EmpleadoDTO {
@@ -62,10 +64,22 @@ export interface DetalleDTO {
   campos: string[];
 }
 
-/** entradas: "NIVEL|tipo|idLegado|mensaje" */
-export interface ResultadoMigracionDTO {
-  idProceso: number;
-  validos: number;
-  invalidos: number;
-  entradas: string[];
+/** Comisión de un distribuidor en un mes (docs/bd/adaptacion-bd.md §3.2). Los montos son string decimal. */
+export interface ComisionBD {
+  id: number;
+  idDistribuidor: number;
+  distribuidor: string;
+  codigo: string;
+  /** "2026-10" */
+  mes: string;
+  fechaInicio: string;
+  fechaFin: string;
+  clientesReferidos: number;
+  categoria: 'BASICO' | 'PREMIUM';
+  /** "0.10" */
+  porcentaje: string;
+  base: string;
+  monto: string;
+  pagada: boolean;
+  cheque: { numero: string; fechaEmision: string; monto: string } | null;
 }

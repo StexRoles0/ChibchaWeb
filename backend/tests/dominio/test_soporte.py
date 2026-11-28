@@ -1,4 +1,4 @@
-"""Soporte: RN-22 y RN-23 (RN-24 vive en el servicio; se comprueba el apoyo del dominio)."""
+"""Soporte: RN-22, RN-23, RF-12 a RF-14 (RN-24 vive en el servicio; se comprueba el apoyo del dominio)."""
 
 from datetime import datetime
 
@@ -180,3 +180,29 @@ def test_rn24_apoyo_del_dominio_para_la_bandeja(cliente, niveles, empleado_sopor
     nuevo.resolver(empleado_soporte, "ok")
     assert viejo.esta_abierto() and not nuevo.esta_abierto()
     assert nuevo.fecha_creacion > viejo.fecha_creacion
+
+
+@pytest.mark.parametrize(("valor", "orden"), [("1", 1), (2, 2), (" 3 ", 3)])
+def test_rf13_nivel_de_bandeja_valido(valor, orden):
+    assert NivelServicio.validar_orden(valor) == orden
+
+
+@pytest.mark.parametrize("valor", [None, "", "0", "4", "-1", "uno", "1.5", True])
+def test_rf13_nivel_de_bandeja_invalido_es_validacion_en_nivel(valor):
+    with pytest.raises(ValidacionError) as e:
+        NivelServicio.validar_orden(valor)
+    assert e.value.campo == "nivel"
+
+
+def test_rf14_el_motivo_del_escalamiento_es_obligatorio():
+    assert Ticket.validar_motivo("  Requiere desarrollo ") == "Requiere desarrollo"
+    for motivo in ("", "   ", None):
+        with pytest.raises(ValidacionError) as e:
+            Ticket.validar_motivo(motivo)  # type: ignore[arg-type]
+        assert e.value.campo == "observacion"
+
+
+def test_rf12_el_distribuidor_no_registra_tickets_aunque_inicie_sesion(distribuidor, niveles):
+    assert distribuidor.es_autenticable()
+    with pytest.raises(ReglaNegocioError):
+        Ticket("x", CategoriaTicket.OTRA, distribuidor, niveles[0])

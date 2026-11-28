@@ -1,4 +1,4 @@
-"""MapeadorCatalogo: lectura de los catálogos de schema.sql y seed_dev.sql."""
+"""MapeadorCatalogo: lectura de los catálogos de database/02_datos.sql."""
 
 from decimal import Decimal
 
@@ -40,15 +40,19 @@ def test_franquicias(catalogo):
 
 def test_roles_con_operaciones(catalogo):
     roles = catalogo.listar_roles()
-    assert [r.nombre for r in roles] == ["Gestión", "Soporte", "Administrador"]
-    soporte = next(r for r in roles if r.nombre == "Soporte")
-    assert set(soporte.operaciones) == {"ATENDER_TICKETS", "REGISTRAR_TICKET"}
-    admin = catalogo.buscar_rol(next(r.id for r in roles if r.nombre == "Administrador"))
-    assert (
-        admin.permite("MIGRAR_DATOS")
-        and admin.permite("GESTIONAR_CONTINGENCIA")
-        and not admin.permite("ATENDER_TICKETS")
-    )
+    assert [r.nombre for r in roles] == ["Administrador", "Gestión", "Soporte", "Facturación", "Comercial"]
+    por_nombre = {r.nombre: set(r.operaciones) for r in roles}
+    assert por_nombre == {
+        "Administrador": {"GESTIONAR_EMPLEADOS", "GESTIONAR_DISTRIBUIDORES", "CONSULTAR_REGISTROS"},
+        "Gestión": {"CALCULAR_COMISIONES", "REGISTRAR_CHEQUES", "CONSULTAR_REGISTROS"},
+        "Soporte": {"ATENDER_TICKETS", "ESCALAR_TICKETS"},
+        "Facturación": {"CONSULTAR_PAGOS"},
+        "Comercial": {"CONSULTAR_CLIENTES", "CONSULTAR_REGISTROS"},
+    }
+    gestion = catalogo.buscar_rol(next(r.id for r in roles if r.nombre == "Gestión"))
+    assert gestion.permite("CALCULAR_COMISIONES") and not gestion.permite("ATENDER_TICKETS")
+    # nadie tiene MIGRAR_DATOS ni GESTIONAR_CONTINGENCIA: DOM y MIG quedaron fuera
+    assert not any({"MIGRAR_DATOS", "GESTIONAR_CONTINGENCIA"} & ops for ops in por_nombre.values())
 
 
 def test_niveles_de_servicio(catalogo):

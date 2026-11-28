@@ -17,15 +17,26 @@ import { FormPersonal, PLATAFORMAS } from './personal';
         autocompletar="name"
         [errorServidor]="errores()['nombre']"
       />
-      <app-campo
-        nombre="correo"
-        etiqueta="Correo electrónico"
-        tipo="email"
-        [control]="correoControl"
-        [soloLectura]="true"
-        [verificado]="true"
-        ayuda="El correo viene verificado del proveedor y no se puede editar."
-      />
+      @if (controlCorreo(); as c) {
+        <app-campo
+          nombre="correo"
+          etiqueta="Correo electrónico"
+          tipo="email"
+          [control]="c"
+          autocompletar="email"
+          [errorServidor]="errores()['correo']"
+        />
+      } @else {
+        <app-campo
+          nombre="correo"
+          etiqueta="Correo electrónico"
+          tipo="email"
+          [control]="correoControl"
+          [soloLectura]="true"
+          [verificado]="true"
+          ayuda="El correo viene verificado del proveedor y no se puede editar."
+        />
+      }
       <app-campo
         nombre="telefono"
         etiqueta="Teléfono"
@@ -102,6 +113,8 @@ import { FormPersonal, PLATAFORMAS } from './personal';
 export class CamposPersonales {
   readonly form = input.required<FormPersonal>();
   readonly correo = input.required<string>();
+  /** Si se indica, el correo es editable con este control (edición del perfil, RF-03). */
+  readonly controlCorreo = input<FormControl<string> | null>(null);
   readonly conDistribuidor = input(false);
   readonly errores = input<Record<string, string>>({});
 

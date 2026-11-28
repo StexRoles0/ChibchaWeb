@@ -1,4 +1,4 @@
-"""CU-CON-01 y CU-CON-02: ``/consultas/{tipoEntidad}`` (api.md §Consultas)."""
+"""CU-CON-01, CU-CON-02 y RF-06: ``/consultas/{tipoEntidad}`` con los datos de ``database/02_datos.sql``."""
 
 import pytest
 
@@ -12,6 +12,8 @@ CLAVES_CLIENTE = [
     "idSuscripcion", "sitio", "plataforma", "idPaquete", "paquete", "idPlan", "plan", "montoPeriodo", "fechaCorte",
     "distribuidor", "activo",
 ]  # fmt: skip
+
+CLAVES_DISTRIBUIDOR = ["nombre", "documento", "correo", "telefono", "codigo", "referidos", "activo"]
 
 
 @pytest.fixture
@@ -29,13 +31,13 @@ def claves(respuesta):
 
 # --- CON-01 --------------------------------------------------------------------------------------
 def test_basico_de_clientes_para_gestion(gestion, cliente_http):
-    r = gestion.get(f"{BASE}/consultas/CLIENTE", {"filtro": "LAURA"})  # sin distinguir mayúsculas
+    r = gestion.get(f"{BASE}/consultas/CLIENTE", {"filtro": "LAURA@CORREO"})  # sin distinguir mayúsculas
     assert r.status_code == 200
     (fila,) = r.json()
     assert fila == {
         "id": cliente_http.id_usuario,
         "titulo": "Laura",
-        "subtitulo": "laura@correo.co · tiendalaura.chibchaweb.com · Chibcha-Oro",
+        "subtitulo": "laura@correo.co · tiendalaura.chibchaweb.co · Chibcha-Oro",
         "estado": "ACTIVO",
     }
     assert gestion.get(f"{BASE}/consultas/CLIENTE", {"filtro": "zzz"}).json() == []
@@ -43,24 +45,67 @@ def test_basico_de_clientes_para_gestion(gestion, cliente_http):
 
 def test_basico_de_empleados_y_distribuidores(gestion):
     empleados = gestion.get(f"{BASE}/consultas/EMPLEADO").json()
-    assert {e["titulo"] for e in empleados} == {"Gabriela Gestión", "Sergio Soporte", "Ana Administra"}
-    assert [e["subtitulo"] for e in gestion.get(f"{BASE}/consultas/EMPLEADO", {"filtro": "E-1002"}).json()] == [
-        "E-1002 · Soporte"
+    assert {e["titulo"] for e in empleados} == {
+        "Marcela Rincón Vargas",
+        "Julián Forero Pérez",
+        "Paola Cárdenas Niño",
+        "Andrés Galvis Rojas",
+        "Natalia Pinzón Castro",
+        "Camilo Sáenz Molina",
+    }
+    assert [e["subtitulo"] for e in gestion.get(f"{BASE}/consultas/EMPLEADO", {"filtro": "1049632187"}).json()] == [
+        "1049632187 · Soporte"
     ]
-    (d,) = gestion.get(f"{BASE}/consultas/DISTRIBUIDOR").json()
-    assert d["subtitulo"] == "900123456 · DIS-ANDES1 · 0 referidos" and d["estado"] == "ACTIVO"
+    distribuidores = gestion.get(f"{BASE}/consultas/DISTRIBUIDOR").json()
+    assert [d["titulo"] for d in distribuidores] == [
+        "Hostlatam S.A.S.",
+        "Andina Digital Ltda.",
+        "Redes del Caribe S.A.S.",
+        "Quito Web Partners",
+        "Lima Hosting Group S.A.C.",
+    ]
+    assert (
+        distribuidores[0]["subtitulo"] == "901456782-3 · DIS-HLT01 · 2 referidos"
+        and distribuidores[0]["estado"] == "ACTIVO"
+    )
+
+
+def test_rf06_busca_clientes_y_distribuidores_por_documento_o_parte_del_nombre(gestion):
+    """Con la semilla, sin distinguir mayúsculas y con tildes (el nombre se compara con lower(nombre))."""
+    assert [d["titulo"] for d in gestion.get(f"{BASE}/consultas/DISTRIBUIDOR", {"filtro": "hostlatam"}).json()] == [
+        "Hostlatam S.A.S."
+    ]
+    assert [d["titulo"] for d in gestion.get(f"{BASE}/consultas/DISTRIBUIDOR", {"filtro": "20601234561"}).json()] == [
+        "Lima Hosting Group S.A.C."
+    ]
+    assert [d["titulo"] for d in gestion.get(f"{BASE}/consultas/DISTRIBUIDOR", {"filtro": "Web"}).json()] == [
+        "Quito Web Partners"
+    ]
+    assert [c["titulo"] for c in gestion.get(f"{BASE}/consultas/CLIENTE", {"filtro": "PANADERÍA"}).json()] == [
+        "Panadería La Espiga S.A.S."
+    ]
+    (kofi,) = gestion.get(f"{BASE}/consultas/CLIENTE", {"filtro": "kofi"}).json()
+    assert kofi == {
+        "id": 18,
+        "titulo": "Kofi Mensah",
+        "subtitulo": "kofi@mensahdesign.com.gh · mensahdesign.chibchaweb.co · Chibcha-Oro",
+        "estado": "ACTIVO",
+    }
+    assert len(gestion.get(f"{BASE}/consultas/CLIENTE").json()) == 8
+    assert gestion.get(f"{BASE}/consultas/CLIENTE", {"filtro": "no existe"}).json() == []
 
 
 def test_basico_de_tickets_para_soporte(soporte, ticket_id):
-    (fila,) = soporte.get(f"{BASE}/consultas/TICKET", {"filtro": "no carga"}).json()
+    (fila,) = soporte.get(f"{BASE}/consultas/TICKET", {"filtro": "no carga el sitio"}).json()
     assert fila == {"id": ticket_id, "titulo": "RENDIMIENTO", "subtitulo": "Soporte", "estado": "ABIERTO"}
 
 
-def test_permisos_por_tipo_de_entidad(gestion, soporte, admin, cliente_http, anonimo):
+def test_permisos_por_tipo_de_entidad(gestion, soporte, admin, facturacion, cliente_http, anonimo):
     for tipo in ("CLIENTE", "EMPLEADO", "DISTRIBUIDOR"):
-        assert gestion.get(f"{BASE}/consultas/{tipo}").status_code == 200
+        assert gestion.get(f"{BASE}/consultas/{tipo}").status_code == 200  # CONSULTAR_REGISTROS
+        assert admin.get(f"{BASE}/consultas/{tipo}").status_code == 200  # también el Administrador
         assert_error(soporte.get(f"{BASE}/consultas/{tipo}"), 403, "SIN_PERMISO")
-        assert_error(admin.get(f"{BASE}/consultas/{tipo}"), 403, "SIN_PERMISO")
+        assert_error(facturacion.get(f"{BASE}/consultas/{tipo}"), 403, "SIN_PERMISO")
     assert soporte.get(f"{BASE}/consultas/TICKET").status_code == 200
     assert_error(gestion.get(f"{BASE}/consultas/TICKET"), 403, "SIN_PERMISO")
     for tipo in ("CLIENTE", "TICKET"):
@@ -80,22 +125,30 @@ def test_detalle_de_cliente_para_gestion(gestion, cliente_http):
     assert "tarjeta: VISA •••• 4242" in r.json()["campos"] and "4242424242424242" not in r.content.decode()
 
 
+def test_detalle_de_un_cliente_de_la_semilla_con_la_tarjeta_descifrada_por_pgcrypto(gestion):
+    r = gestion.get(f"{BASE}/consultas/CLIENTE/14")  # Diego Alarcón: la tarjeta venció el 2026-10-31
+    campos = dict(c.split(": ", 1) for c in r.json()["campos"])
+    assert campos["tarjeta"] == "DINERS •••• 5904" and campos["vencimiento"] == "2026-10-31"
+    assert campos["sitio"] == "dalarcon.chibchaweb.co" and campos["distribuidor"] == ""
+    assert campos["montoPeriodo"] == "5.00" and campos["fechaCorte"] == "2026-11-05"
+
+
 def test_detalle_de_empleado_y_distribuidor(gestion, soporte):
-    (empleado,) = gestion.get(f"{BASE}/consultas/EMPLEADO", {"filtro": "soporte@"}).json()
+    (empleado,) = gestion.get(f"{BASE}/consultas/EMPLEADO", {"filtro": "pcardenas@"}).json()
     r = gestion.get(f"{BASE}/consultas/EMPLEADO/{empleado['id']}")
     assert claves(r) == ["nombre", "documento", "correo", "telefono", "idRol", "rol", "activo", "fechaRegistro"]
     assert "rol: Soporte" in r.json()["campos"] and "activo: true" in r.json()["campos"]
-    (dist,) = gestion.get(f"{BASE}/consultas/DISTRIBUIDOR").json()
+    (dist,) = gestion.get(f"{BASE}/consultas/DISTRIBUIDOR", {"filtro": "DIS-HLT01"}).json()
     r = gestion.get(f"{BASE}/consultas/DISTRIBUIDOR/{dist['id']}")
-    assert claves(r) == ["nombre", "documento", "correo", "telefono", "codigo", "categoria", "referidos", "activo"]
-    assert "codigo: DIS-ANDES1" in r.json()["campos"] and "categoria: Básico" in r.json()["campos"]
+    assert claves(r) == CLAVES_DISTRIBUIDOR  # la categoría la asigna el trigger al liquidar, no se muestra aquí
+    assert "codigo: DIS-HLT01" in r.json()["campos"] and "referidos: 2" in r.json()["campos"]
 
 
 def test_detalle_de_ticket_para_soporte(soporte, ticket_id):
     r = soporte.get(f"{BASE}/consultas/TICKET/{ticket_id}")
     assert r.status_code == 200 and r.json()["titulo"] == f"Ticket #{ticket_id}"
     assert claves(r) == ["categoria", "estado", "nivel", "reportante", "sitio", "fechaCreacion", "descripcion"]
-    assert "sitio: tiendalaura.chibchaweb.com" in r.json()["campos"] and "estado: ABIERTO" in r.json()["campos"]
+    assert "sitio: tiendalaura.chibchaweb.co" in r.json()["campos"] and "estado: ABIERTO" in r.json()["campos"]
 
 
 def test_detalle_inexistente_es_404(gestion, soporte):

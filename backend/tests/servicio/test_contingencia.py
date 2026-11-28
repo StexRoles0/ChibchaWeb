@@ -9,7 +9,7 @@ EVENTOS = [
     ("Usuario.insertar", '{"correo":"a@b.co","numero_tarjeta":"4242424242424242"}'),
     ("Suscripcion.registrar_pago", '{"pago":1}'),
     ("Comision.registrar_cheque", '{"cheque":1}'),
-    ("SolicitudDominio.insertar", '{"nombre":"x"}'),
+    ("Comision.insertar", '{"nombre":"x"}'),
     ("Usuario.actualizar", '{"nombre":"Z"}'),
 ]
 
@@ -58,13 +58,12 @@ def test_sin_eventos_sincroniza_cero_sin_abrir_transaccion(contingencia, unidad)
 
 
 def test_rn30_reinserta_en_orden_cada_evento_en_su_repositorio_y_vacia_el_medio(
-    contingencia, gestor, con_pendientes, usuarios, suscripciones, comisiones, solicitudes, unidad
+    contingencia, gestor, con_pendientes, usuarios, suscripciones, comisiones, unidad
 ):
     assert contingencia.sincronizar_respaldo() == 5
     assert usuarios.restaurados == [EVENTOS[0][1], EVENTOS[4][1]]
     assert suscripciones.restaurados == [EVENTOS[1][1]]
-    assert comisiones.restaurados == [EVENTOS[2][1]]
-    assert solicitudes.restaurados == [EVENTOS[3][1]]
+    assert comisiones.restaurados == [EVENTOS[2][1], EVENTOS[3][1]]
     assert unidad.llamadas == ["iniciar", "confirmar"]
     assert gestor.medio.leer_pendientes() == [] and contingencia.consultar_respaldo_pendiente() == []
 

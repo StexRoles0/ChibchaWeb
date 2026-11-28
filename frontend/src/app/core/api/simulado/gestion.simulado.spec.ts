@@ -35,7 +35,7 @@ describe('modo simulado · gestión (CON-01/02, EMP-01..04, DIS-01..04)', () => 
 
   beforeEach(() => {
     reiniciarSimulado();
-    fijarUsuarioSimulado('gestion');
+    fijarUsuarioSimulado('admin');
     TestBed.configureTestingModule({
       providers: [
         provideRouter([

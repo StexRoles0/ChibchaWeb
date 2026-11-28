@@ -4,6 +4,14 @@ import { Observable } from 'rxjs';
 import { environment } from '../../../environments/environment';
 import { DatosClienteDTO, DetalleDTO, ResumenDTO } from './dto';
 
+/** Cuerpo de `POST /clientes/me/suscripciones` (RF-07). */
+export interface ContratoHostingDTO {
+  sitio: string;
+  plataforma: 'WINDOWS' | 'UNIX';
+  idPaquete: number;
+  idPlan: number;
+}
+
 export type CategoriaPerfil = 'PERSONAL' | 'PAQUETE_PLAN' | 'PAGO';
 
 /** ServicioClientes: el perfil del cliente en sesión. */
@@ -32,5 +40,10 @@ export class ClientesApi {
   /** `GET /clientes/me/sitios` → `consultarSitios(idSesion)` (P-06; titulo = subdominio). */
   sitios(): Observable<ResumenDTO[]> {
     return this.http.get<ResumenDTO[]>(`${this.base}/clientes/me/sitios`);
+  }
+
+  /** `POST /clientes/me/suscripciones`; 201 `{ subdominio }`. */
+  contratar(datos: ContratoHostingDTO): Observable<{ subdominio: string }> {
+    return this.http.post<{ subdominio: string }>(`${this.base}/clientes/me/suscripciones`, datos);
   }
 }
