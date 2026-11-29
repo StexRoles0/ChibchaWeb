@@ -26,8 +26,10 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-chibchaweb}
       POSTGRES_USER: ${POSTGRES_USER:-chibcha}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-chibcha123}
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256 --auth-local=scram-sha-256"
     # Puerto publicado en el host para clientes externos (DBeaver, psql):
     #   host localhost · puerto ${POSTGRES_PORT:-5433} · BD chibchaweb · usuario chibcha · clave chibcha123
+    command: ["postgres", "-c", "password_encryption=scram-sha-256", "-c", "hba_file=/etc/postgresql/pg_hba.conf"]
     ports:
       - "${POSTGRES_PORT:-5433}:5432"
     volumes:
@@ -38,6 +40,7 @@ services:
       - ./database/02_datos.sql:/docker-entrypoint-initdb.d/02_datos.sql:ro
       - ./database/03_procedimientos_triggers.sql:/docker-entrypoint-initdb.d/03_procedimientos_triggers.sql:ro
       - ./database/05_roles.sql:/docker-entrypoint-initdb.d/05_roles.sql:ro
+      - ./database:/database:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s

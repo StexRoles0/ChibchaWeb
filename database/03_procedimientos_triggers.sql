@@ -329,7 +329,10 @@ CREATE OR REPLACE PROCEDURE pr_contratar_hosting(
     p_plan        INTEGER,
     p_referencia  VARCHAR   -- autorización de la franquicia; NULL = cobro rechazado
 )
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql 
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
 DECLARE
     v_activo       BOOLEAN;
     v_vencimiento  DATE;
@@ -588,7 +591,10 @@ CREATE OR REPLACE PROCEDURE pr_escalar_ticket(
     p_empleado  INTEGER,
     p_motivo    TEXT
 )
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql 
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
 DECLARE
     v_rol         VARCHAR(40);
     v_activo      BOOLEAN;
@@ -654,7 +660,7 @@ END; $$;
 -- forma de ComisionBD (docs/bd/adaptacion-bd.md §3.2). La base es la suma de
 -- los pagos que pr_calcular_comisiones asoció a la comisión, y el monto es
 -- round(base × porcentaje, 2), el mismo que exige el trigger RN-18.
-CREATE OR REPLACE VIEW v_comision_detalle AS
+CREATE OR REPLACE VIEW v_comision_detalle WITH (security_invoker = true) AS
 SELECT c.id,
        c.id_beneficiario                       AS id_distribuidor,
        u.nombre                                AS distribuidor,
@@ -689,7 +695,7 @@ COMMENT ON COLUMN v_comision_detalle.pagada IS 'Verdadero si la comisión ya tie
 -- RF-13 · Bandeja de soporte: tickets ABIERTO o ESCALADO con su nivel, quién
 -- lo reportó y el sitio afectado. La bandeja de un nivel es
 --   SELECT * FROM v_bandeja_tickets WHERE orden_nivel = 1 ORDER BY fecha_creacion;
-CREATE OR REPLACE VIEW v_bandeja_tickets AS
+CREATE OR REPLACE VIEW v_bandeja_tickets WITH (security_invoker = true) AS
 SELECT t.id,
        t.descripcion,
        t.categoria,
@@ -718,7 +724,7 @@ COMMENT ON COLUMN v_bandeja_tickets.sitio       IS 'Subdominio del sitio afectad
 -- cobrar. La tarea programada toma las que ya vencieron:
 --   SELECT * FROM v_suscripciones_por_vencer WHERE fecha_corte <= DATE '2026-11-10';
 -- No incluye el número de la tarjeta, solo sus últimos dígitos y su vencimiento.
-CREATE OR REPLACE VIEW v_suscripciones_por_vencer AS
+CREATE OR REPLACE VIEW v_suscripciones_por_vencer WITH (security_invoker = true) AS
 SELECT s.id,
        s.id_titular,
        u.nombre                                  AS titular,
