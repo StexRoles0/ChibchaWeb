@@ -8,3 +8,6 @@ respaldo/
 .pytest_cache/
 .ruff_cache/
 *.sqlite3
+
+.opencode/
+docker-compose.override.yml
