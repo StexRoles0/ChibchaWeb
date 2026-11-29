@@ -225,6 +225,16 @@ CREATE INDEX idx_ticket_fecha            ON ticket (fecha_creacion);
 CREATE INDEX idx_cliente_distribuidor    ON cliente (id_distribuidor);
 CREATE INDEX idx_usuario_nombre          ON usuario (lower(nombre));
 
+-- Agregados en T04 (ver docs/bd/rendimiento.md y D-42)
+-- Pagos aprobados del mes que aún no se comisionan (pr_calcular_comisiones)
+CREATE INDEX idx_pago_por_comisionar     ON pago (fecha) WHERE estado = 'EXITOSO' AND NOT comisionado;
+-- Pagos de una comisión: base del cheque (trg_validar_cheque, RN-18) y listado RF-09
+CREATE INDEX idx_pago_comision           ON pago (id_comision) WHERE id_comision IS NOT NULL;
+-- Suscripciones de un titular: sitios del cliente y conteo de RN-11
+CREATE INDEX idx_suscripcion_titular     ON suscripcion (id_titular);
+-- Historial de un ticket en orden
+CREATE INDEX idx_movimiento_ticket       ON movimiento_ticket (id_ticket, fecha);
+
 -- ---------------------------------------------------------------------
 -- Diccionario de datos (COMMENT ON). El mismo texto aparece en
 -- docs/bd/diccionario-datos.md, que se genera a partir de estos comentarios.

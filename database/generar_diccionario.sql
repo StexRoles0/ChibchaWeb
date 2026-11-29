@@ -104,8 +104,10 @@ filas AS (
     UNION ALL
     SELECT t.area, t.relname, 10001,
            'Índices adicionales: ' || string_agg('`' || i.relname || '` ' ||
-               regexp_replace(regexp_replace(pg_get_indexdef(x.indexrelid), '^.* USING btree ', ''),
-                              '\(\(([a-z_]+)\)::text\)', '(\1)', 'g'),
+               regexp_replace(regexp_replace(split_part(pg_get_indexdef(x.indexrelid), ' WHERE ', 1),
+                                             '^.* USING btree ', ''),
+                              '\(\(([a-z_]+)\)::text\)', '(\1)', 'g') ||
+               coalesce(' WHERE ' || pg_temp.fn_limpiar(pg_get_expr(x.indpred, x.indrelid)), ''),
                '; ' ORDER BY i.relname)
       FROM tablas t
       JOIN pg_index x ON x.indrelid = t.oid

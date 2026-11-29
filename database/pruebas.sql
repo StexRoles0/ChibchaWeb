@@ -77,6 +77,20 @@ BEGIN
     INSERT INTO resultado (grupo, caso, ok, detalle) VALUES (p_grupo, p_caso, v_ok, v_detalle);
 END; $$;
 
+-- ¿El plan de una consulta usa un índice? (para los casos de T04)
+CREATE FUNCTION pg_temp.plan_usa(p_sql TEXT, p_indice TEXT) RETURNS BOOLEAN
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_linea TEXT;
+BEGIN
+    FOR v_linea IN EXECUTE 'EXPLAIN ' || p_sql LOOP
+        IF v_linea LIKE '%' || p_indice || '%' THEN
+            RETURN TRUE;
+        END IF;
+    END LOOP;
+    RETURN FALSE;
+END; $$;
+
 -- =====================================================================
 -- Restricciones (RN-01…RN-10, RNF-01)
 -- =====================================================================
@@ -386,6 +400,24 @@ CALL pg_temp.caso('RNF-03 roles', 'rol_tareas registra una renovación',
     $q$SET LOCAL ROLE rol_tareas; CALL pr_registrar_renovacion(1, 'REF-TAREAS', '2026-11-10', NULL)$q$);
 CALL pg_temp.caso('RNF-03 roles', 'rol_tareas no ejecuta pr_escalar_ticket',
     $q$SET LOCAL ROLE rol_tareas; CALL pr_escalar_ticket(2, 8, 'x')$q$, p_error => '42501');
+
+-- =====================================================================
+-- T04 · Índices de rendimiento (ver docs/bd/rendimiento.md)
+-- =====================================================================
+CALL pg_temp.caso('T04 índices', 'Existen los índices de T04',
+    $q$SELECT 1$q$,
+    p_verif => $q$(SELECT count(*) = 4 FROM pg_indexes
+                   WHERE schemaname = 'public'
+                     AND indexname IN ('idx_pago_por_comisionar', 'idx_pago_comision',
+                                       'idx_suscripcion_titular', 'idx_movimiento_ticket'))$q$);
+CALL pg_temp.caso('T04 índices', 'La base de una comisión usa idx_pago_comision',
+    $q$SET LOCAL enable_seqscan = off$q$,
+    p_verif => $q$(SELECT pg_temp.plan_usa('SELECT sum(monto) FROM pago WHERE id_comision = 1', 'idx_pago_comision'))$q$);
+CALL pg_temp.caso('T04 índices', 'Los pagos por comisionar usan idx_pago_por_comisionar',
+    $q$SET LOCAL enable_seqscan = off$q$,
+    p_verif => $q$(SELECT pg_temp.plan_usa($s$SELECT count(*) FROM pago WHERE estado = 'EXITOSO' AND NOT comisionado
+                                             AND fecha >= DATE '2026-10-01' AND fecha < DATE '2026-11-01'$s$,
+                                          'idx_pago_por_comisionar'))$q$);
 
 -- =====================================================================
 -- Resultado

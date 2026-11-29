@@ -231,7 +231,7 @@ Contrato de hosting de un cliente para un sitio, con su paquete y su plan (RN-08
 | `activa` | boolean | No | `true` |  | RN-05 | Baja lógica: falso si se canceló o no se pudo renovar (RN-05). |
 
 Restricciones de tabla: `suscripcion_check` CHECK (fecha_corte >= fecha_inicio)
-Índices adicionales: `idx_suscripcion_corte` (fecha_corte) WHERE activa
+Índices adicionales: `idx_suscripcion_corte` (fecha_corte) WHERE activa; `idx_suscripcion_titular` (id_titular)
 Triggers: `trg_baja_logica_suscripcion` → `fn_impedir_borrado()`
 
 ### comision
@@ -267,7 +267,7 @@ Cobro de un periodo de una suscripción, exitoso o fallido. Es la tabla de mayor
 | `id_comision` | integer | Sí |  | FK → comision ON DELETE RESTRICT |  | Comisión que incluyó el pago; solo en pagos EXITOSO y comisionados. |
 
 Restricciones de tabla: `pago_check` CHECK ((id_comision IS NULL) OR ((estado = 'EXITOSO') AND comisionado)); `pago_check1` CHECK ((estado = 'EXITOSO') OR (referencia_franquicia IS NULL))
-Índices adicionales: `idx_pago_suscripcion_estado` (id_suscripcion, estado)
+Índices adicionales: `idx_pago_comision` (id_comision) WHERE (id_comision IS NOT NULL); `idx_pago_por_comisionar` (fecha) WHERE ((estado = 'EXITOSO') AND (NOT comisionado)); `idx_pago_suscripcion_estado` (id_suscripcion, estado)
 Triggers: `trg_proteger_pago_comisionado` → `fn_proteger_pago_comisionado()`; `trg_validar_tarjeta_pago` → `fn_validar_tarjeta_pago()`
 
 ### cheque
@@ -314,6 +314,7 @@ Historial de atención de un ticket: cada escalamiento o resolución (RF-14, RF-
 | `fecha` | timestamp without time zone | No | `CURRENT_TIMESTAMP` |  |  | Fecha y hora del movimiento. |
 | `observacion` | text | Sí |  |  |  | Motivo del escalamiento o solución aplicada. |
 | `estado_resultante` | character varying(10) | No |  | CHECK (estado_resultante IN ('ABIERTO', 'ESCALADO', 'RESUELTO')) |  | Estado en que queda el ticket: ABIERTO, ESCALADO o RESUELTO. |
+Índices adicionales: `idx_movimiento_ticket` (id_ticket, fecha)
 Triggers: `trg_actualizar_ticket` → `fn_actualizar_ticket()`; `trg_validar_nivel_ticket` → `fn_validar_nivel_ticket()`
 
 <!-- Fin de la parte generada -->
@@ -357,6 +358,12 @@ La fórmula del monto de un periodo, `round(tarifa_mensual × meses × (1 − de
 | `idx_ticket_fecha` | `ticket (fecha_creacion)` | Orden de la bandeja y tickets del día. |
 | `idx_cliente_distribuidor` | `cliente (id_distribuidor)` | Referidos de un distribuidor (RN-11, RF-09). |
 | `idx_usuario_nombre` | `usuario (lower(nombre))` (de expresión) | Búsqueda por nombre sin distinguir mayúsculas (RF-06). |
+| `idx_pago_por_comisionar` | `pago (fecha) WHERE estado = 'EXITOSO' AND NOT comisionado` (parcial) | Pagos del mes pendientes de comisionar en `pr_calcular_comisiones` (RF-09). T04. |
+| `idx_pago_comision` | `pago (id_comision) WHERE id_comision IS NOT NULL` (parcial) | Base de una comisión: `trg_validar_cheque` (RN-18) y listado de comisiones (RF-09, RF-10). T04. |
+| `idx_suscripcion_titular` | `suscripcion (id_titular)` | Suscripciones y sitios de un cliente. T04. |
+| `idx_movimiento_ticket` | `movimiento_ticket (id_ticket, fecha)` | Historial de un ticket en orden. T04. |
+
+Los planes de ejecución antes y después de los índices de T04, y los índices que se descartaron, están en [rendimiento.md](rendimiento.md).
 
 ### 2.4 Roles (RNF-03)
 
@@ -390,7 +397,7 @@ Los enunciados de RN-01…RN-14 están resumidos a partir de lo que hacen los sc
 | RN-08 | Cada suscripción pertenece a un cliente y a un solo sitio; un sitio tiene una sola suscripción; no se borra un cliente con suscripciones. | FK + UNIQUE | FK `suscripcion.id_titular` → `cliente` `ON DELETE RESTRICT`; `suscripcion_id_sitio_key` | Restricciones | — |
 | RN-09 | La comisión es mensual: empieza el día 1 y hay una sola por distribuidor y mes; solo se liquida un mes terminado. | CHECK + UNIQUE + procedimiento | `comision_fecha_inicio_check` (día 1), `comision_check` (`fecha_fin >= fecha_inicio`), `comision_id_beneficiario_fecha_inicio_key`; `pr_calcular_comisiones` valida el mes y que no esté liquidado | Restricciones; RF-09 comisiones | — |
 | RN-10 | Hay tres niveles de servicio (orden 1 a 3) y cada ticket y movimiento apunta a uno. | CHECK + UNIQUE + FK | `nivel_servicio_orden_check`, `nivel_servicio_orden_key`, FK `ticket.id_nivel_actual` y `movimiento_ticket.id_nivel_resultante` | Restricciones | — |
-| RN-11 | La categoría y el porcentaje de la comisión se calculan solos: PREMIUM (15 %) si los referidos suman más de 100 suscripciones activas, BASICO (10 %) si no. | Trigger | `trg_categoria_comision` → `fn_categoria_comision()` (`BEFORE INSERT ON comision`); CHECK `comision_nombre_categoria_check` y `comision_porcentaje_check` | RN-11 categoría (BASICO y PREMIUM) | T04 (datos de volumen) |
+| RN-11 | La categoría y el porcentaje de la comisión se calculan solos: PREMIUM (15 %) si los referidos suman más de 100 suscripciones activas, BASICO (10 %) si no. | Trigger | `trg_categoria_comision` → `fn_categoria_comision()` (`BEFORE INSERT ON comision`); CHECK `comision_nombre_categoria_check` y `comision_porcentaje_check` | RN-11 categoría (BASICO y PREMIUM) | — |
 | RN-12 | No se registra un pago con una tarjeta vencida antes de la fecha del pago. | Trigger | `trg_validar_tarjeta_pago` → `fn_validar_tarjeta_pago()` (`BEFORE INSERT ON pago`); `pr_contratar_hosting` y `pr_registrar_renovacion` lo comprueban antes | RN-12 tarjeta | — |
 | RN-13 | El nivel de un ticket solo sube; nunca baja. | Trigger | `trg_validar_nivel_ticket` → `fn_validar_nivel_ticket()` (`BEFORE INSERT ON movimiento_ticket`) | RN-13 nivel | — |
 | RN-14 | Cada movimiento de un ticket actualiza su nivel y su estado; nunca se hace `UPDATE` directo de nivel o estado. | Trigger | `trg_actualizar_ticket` → `fn_actualizar_ticket()` (`AFTER INSERT ON movimiento_ticket`); RN-15 impide el `UPDATE` directo | RN-14 movimiento; RF-14 escalar ticket | — |
@@ -406,7 +413,7 @@ Los enunciados de RN-01…RN-14 están resumidos a partir de lo que hacen los sc
 |---|---|---|
 | RF-07 Contratar hosting | `pr_contratar_hosting`; triggers RN-12 | `rol_cliente` |
 | RF-08 Cobrar renovaciones | `pr_registrar_renovacion`; índice `idx_suscripcion_corte`; trigger RN-12 | `rol_tareas` |
-| RF-09 Calcular comisiones | `pr_calcular_comisiones`; trigger RN-11; índice `idx_cliente_distribuidor` | `rol_administrativo` |
+| RF-09 Calcular comisiones | `pr_calcular_comisiones`; trigger RN-11; índices `idx_cliente_distribuidor` e `idx_pago_por_comisionar` | `rol_administrativo` |
 | RF-10 Registrar cheque | tabla `cheque` (`cheque_id_comision_key`, `cheque_numero_key`, `cheque_monto_check`); trigger RN-18 | `rol_administrativo` |
 | RF-11 Comisiones del distribuidor | tablas `comision` y `cheque` | `rol_distribuidor` |
 | RF-12 Registrar ticket | tabla `ticket` (`ticket_categoria_check`, `estado DEFAULT 'ABIERTO'`) | `rol_cliente` (y empleados) |
