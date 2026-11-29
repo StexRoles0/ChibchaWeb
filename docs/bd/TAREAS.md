@@ -25,7 +25,7 @@ Fecha: 2026-11-29. **Alcance: solo la base de datos** (scripts SQL, objetos de P
 
 | # | Tarea | Responsable | Importancia |
 |---|---|---|---|
-| T01 | Modelo de datos físico en EA | **Ana** | Alta |
+| T01 | Modelo de datos físico en EA — **cancelada** (no se modifica el .qea) | **Ana** | Alta |
 | T02 | Reglas de integridad que faltan (triggers y CHECK) | **Ana** | Alta |
 | T03 | Pruebas automatizadas de la BD | **Ana** | Alta |
 | T04 | Volumen de datos, índices y rendimiento | **Ana** | Alta |
@@ -68,6 +68,8 @@ T06 va primero porque deja un solo esquema de referencia. T03 se actualiza cada 
 ## Tareas de Ana
 
 ### T01 · Modelo de datos físico en Enterprise Architect — Alta
+> **Cancelada el 2026-11-29.** El líder del proyecto pidió no modificar el `.qea` ni nada del modelo de EA. El esquema queda documentado en `database/01_create.sql` (con sus `COMMENT ON`) y en `docs/bd/diccionario-datos.md`. Lo que sigue se conserva solo como referencia.
+
 **Objetivo:** que EA tenga el modelo relacional real de la Entrega 2, alineado con `01_create.sql`.
 
 1. Crear el paquete `03_Modelado estructural/05_Modelo de datos` con PostgreSQL como DBMS por defecto.
@@ -257,4 +259,4 @@ T06 va primero porque deja un solo esquema de referencia. T03 se actualiza cada 
 | Importancia alta | 4: modelo físico EA, integridad, pruebas, rendimiento | 4: seguridad/RLS, cifrado, concurrencia, respaldo |
 | Importancia media | 2: vistas, limpieza y documentación | 2: auditoría, particionamiento |
 
-Puntos de coordinación: T03 recoge las pruebas de T02, T07, T08, T11 y T12. T04 entrega los datos que usan T09, T10 y T12. Al final hay que repetir la parte de ingeniería inversa de T01 para que el modelo físico de EA incluya los objetos que agreguen las demás tareas. Todas las tareas tocan solo `database/`, `docs/bd/`, `docs/base-de-datos.md`, `docs/decisiones.md` y el modelo de datos en EA.
+Puntos de coordinación: T03 recoge las pruebas de T02, T07, T08, T11 y T12. T04 entrega los datos que usan T09, T10 y T12. Como la T01 se canceló (no se modifica el modelo de EA), los objetos nuevos de cada tarea se documentan en `docs/bd/diccionario-datos.md`. Todas las tareas tocan solo `database/`, `docs/bd/`, `docs/base-de-datos.md`, `docs/decisiones.md` y el modelo de datos en EA.

@@ -30,7 +30,8 @@ def test_no_existen_las_tablas_de_dominios_ni_migracion():
 def test_procedimientos_triggers_y_roles_creados():
     procedimientos = _uno("SELECT count(*) FROM pg_proc WHERE proname LIKE 'pr\\_%'")
     assert procedimientos == 4
-    assert _uno("SELECT count(*) FROM pg_trigger WHERE tgname LIKE 'trg\\_%'") == 4
+    # RN-11..RN-14 y los 9 triggers de integridad de T02 (RN-15..RN-19, D-39)
+    assert _uno("SELECT count(*) FROM pg_trigger WHERE tgname LIKE 'trg\\_%'") == 13
     assert _uno("SELECT count(*) FROM pg_roles WHERE rolname LIKE 'rol\\_%'") == 5
 
 

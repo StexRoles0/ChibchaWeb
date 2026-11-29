@@ -141,7 +141,7 @@ def test_comision_insertar_y_cheque_se_respaldan(
     (guardada,) = comisiones.buscar_por_filtro("DIS-TEST01")
     assert guardada.calcular_monto() == Decimal("5.00") and len(guardada.pagos_base) == 1
 
-    guardada.asociar_cheque(Cheque("CHQ-2026-000077", "Andes", Decimal("5.00"), date(2027, 1, 1)))
+    guardada.asociar_cheque(Cheque("CHQ-2026-000077", "Andes Digital 2", Decimal("5.00"), date(2027, 1, 1)))
     with bd_caida(), pytest.raises(ContingenciaActivaError):
         comisiones.registrar_cheque(guardada)
     assert comisiones.buscar_por_id(guardada.id).cheque is None

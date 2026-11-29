@@ -73,17 +73,30 @@ def test_registrar_cheque_y_recargar(comisiones, comision):
     assert leida.cheque.monto_en_letras() == "OCHO DÓLARES CON 00/100"
 
 
-def test_cheque_duplicado_y_sin_cheque(comisiones, comision):
+def test_cheque_duplicado_y_sin_cheque(comisiones, comision, escenario, suscripciones):
     with pytest.raises(ValidacionError):
         comisiones.registrar_cheque(comision)
-    comision.asociar_cheque(Cheque("CHQ-2026-000002", "X", Decimal("8.00"), date(2027, 1, 1)))
+    comision.asociar_cheque(Cheque("CHQ-2026-000002", "Andes Digital 2", Decimal("8.00"), date(2027, 1, 1)))
     comisiones.registrar_cheque(comision)
-    repetido = Cheque("CHQ-2026-000002", "X", Decimal("1.00"), date(2027, 1, 1))
-    otro_periodo = (date(2027, 1, 1), date(2027, 1, 31))
+    # El trigger RN-18 (D-39) valida fecha, monto y beneficiario antes que el UNIQUE del número, así que el cheque
+    # repetido es válido en todo lo demás: comisión de noviembre con un pago de 20.00 (10 % = 2.00).
+    _, s = escenario
+    noviembre = Pago(
+        Decimal("20.00"),
+        EstadoPago.EXITOSO,
+        s,
+        fecha=datetime(2026, 11, 10, 9, 0, tzinfo=ZONA),
+        referencia_franquicia="R3",
+    )
+    s.agregar_pago(noviembre)
+    suscripciones.registrar_pago(noviembre)
+    otro_periodo = (date(2026, 11, 1), date(2026, 11, 30))
+    otra = Comision(*otro_periodo, 1, "BASICO", Decimal("0.10"), comision.beneficiario)
+    for pago in suscripciones.buscar_pagos_para_comision(comision.beneficiario, *otro_periodo):
+        otra.agregar_pago_base(pago)
+    otra.asociar_cheque(Cheque("CHQ-2026-000002", "Andes Digital 2", Decimal("2.00"), date(2027, 1, 1)))
     with pytest.raises(DuplicadoError) as e:
-        comisiones.insertar(
-            Comision(*otro_periodo, 1, "BASICO", Decimal("0.10"), comision.beneficiario, cheque=repetido)
-        )
+        comisiones.insertar(otra)
     assert e.value.campo == "numero"
 
 
@@ -92,7 +105,7 @@ def test_insertar_con_cheque_y_actualizar(comisiones, escenario, suscripciones):
     c = Comision(*PERIODO, 1, "BASICO", Decimal("0.10"), distribuidor)
     for pago in suscripciones.buscar_pagos_para_comision(distribuidor, *PERIODO)[:1]:
         c.agregar_pago_base(pago)
-    c.asociar_cheque(Cheque("CHQ-2026-000009", "Andes", c.calcular_monto(), date(2027, 1, 2)))
+    c.asociar_cheque(Cheque("CHQ-2026-000009", "Andes Digital 2", c.calcular_monto(), date(2027, 1, 2)))
     comisiones.insertar(c)
     assert c.cheque.id and comisiones.buscar_por_id(c.id).cheque.numero == "CHQ-2026-000009"
     segundo = suscripciones.buscar_pagos_para_comision(distribuidor, *PERIODO)
@@ -114,7 +127,7 @@ def test_buscar_por_filtro_y_no_encontrada(comisiones, comision):
 
 
 def test_actualizar_con_cheque_sin_id_falla_en_vez_de_descartarlo(comisiones, comision):
-    comision.asociar_cheque(Cheque("CHQ-2026-000003", "Andes", Decimal("8.00"), date(2027, 1, 1)))
+    comision.asociar_cheque(Cheque("CHQ-2026-000003", "Andes Digital 2", Decimal("8.00"), date(2027, 1, 1)))
     with pytest.raises(RuntimeError, match="registrar_cheque"):
         comisiones.actualizar(comision)
     comisiones.registrar_cheque(comision)
