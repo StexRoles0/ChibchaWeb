@@ -122,12 +122,14 @@ GRANT EXECUTE ON PROCEDURE pr_escalar_ticket(INTEGER, INTEGER, TEXT) TO rol_sopo
 GRANT SELECT ON cliente, tarjeta_credito TO rol_tareas;
 GRANT SELECT, UPDATE ON suscripcion TO rol_tareas;
 GRANT SELECT, INSERT ON pago TO rol_tareas;
+GRANT SELECT ON usuario, sitio_web TO rol_tareas;  -- v_suscripciones_por_vencer (security_invoker)
 GRANT USAGE ON SEQUENCE pago_id_seq TO rol_tareas;
 GRANT EXECUTE ON PROCEDURE pr_registrar_renovacion(INTEGER, VARCHAR, DATE, VARCHAR) TO rol_tareas;
 
 -- ---------------------------------------------------------------------
--- Vistas y función de consulta (T05). Una vista se consulta con los
--- permisos de su propietario, así que basta con el GRANT sobre la vista.
+-- Vistas y función de consulta (T05). Las vistas son security_invoker:
+-- el rol necesita SELECT sobre las tablas que las forman, además del
+-- GRANT sobre la vista.
 -- Pendiente para T07: que cada distribuidor vea solo sus comisiones (RLS).
 -- ---------------------------------------------------------------------
 GRANT SELECT ON v_comision_detalle TO rol_administrativo, rol_distribuidor;
@@ -313,6 +315,7 @@ CREATE POLICY pol_sitio_web_acceso ON sitio_web
     USING (
         pg_has_role(current_user, 'rol_administrativo', 'member')
         OR pg_has_role(current_user, 'rol_soporte', 'member')
+        OR pg_has_role(current_user, 'rol_tareas', 'member')
         OR (
             pg_has_role(current_user, 'rol_cliente', 'member')
             AND EXISTS (

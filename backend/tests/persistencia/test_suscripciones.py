@@ -5,6 +5,7 @@ from decimal import Decimal
 
 import pytest
 from django.db import connection
+from django.test.utils import CaptureQueriesContext
 
 from chibchaweb.dominio._comun import ZONA
 from chibchaweb.dominio.errores import DuplicadoError, NoEncontradoError, ReglaNegocioError
@@ -216,6 +217,14 @@ def test_rf07_un_error_de_la_bd_dentro_de_la_transaccion_no_la_rompe(suscripcion
 
 
 # --- RF-08 pr_registrar_renovacion ----------------------------------------------------------------
+def test_rf08_buscar_vencidas_consulta_la_vista(suscripciones):
+    """La tarea de RF-08 se apoya en v_suscripciones_por_vencer (T05), no en un filtro ORM."""
+    with CaptureQueriesContext(connection) as consultas:
+        ids = [s.id for s in suscripciones.buscar_vencidas(date(2026, 11, 20))]
+    assert ids == [1, 2, 3, 4, 5, 8, 9]
+    assert any("v_suscripciones_por_vencer" in c["sql"] for c in consultas.captured_queries)
+
+
 def test_rf08_renovacion_exitosa_registra_el_pago_y_avanza_el_corte(suscripciones):
     antes = suscripciones.buscar_por_id(9)  # Plata mensual, corta el 2026-11-03
     resultado = suscripciones.registrar_renovacion(9, "REF-RENOV", date(2026, 11, 3))

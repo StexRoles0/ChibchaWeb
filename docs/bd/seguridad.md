@@ -23,7 +23,7 @@ El acceso sigue el principio de **mínimo privilegio** mediante roles de grupo (
 | `empleado` | — | — | `SELECT, INSERT, UPDATE` | `SELECT` | — |
 | `direccion` / `medio_pago` / `cuenta_acceso` | `SELECT, INSERT, UPDATE` | — | `SELECT` (`INSERT/UPDATE` en `cuenta_acceso`) | — | — |
 | `tarjeta_credito` | `SELECT (id, algoritmo_cifrado, ultimos_digitos, vencimiento, id_franquicia)`, `INSERT`, `UPDATE` *(sin SELECT en `numero_cifrado`)* | — | — | — | `SELECT` |
-| `sitio_web` | `SELECT` | — | `SELECT` | `SELECT` | — |
+| `sitio_web` | `SELECT` | — | `SELECT` | `SELECT` | `SELECT` |
 | `suscripcion` | `SELECT` *(RLS: propias)* | `SELECT` *(RLS: referidos)* | `SELECT` | — | `SELECT, UPDATE` |
 | `pago` | `SELECT` *(RLS: propios)* | `SELECT` *(RLS: referidos)* | `SELECT, UPDATE` | — | `SELECT, INSERT` |
 | `comision` / `cheque` | — | `SELECT` *(RLS: propios)* | `SELECT, INSERT` | — | — |
@@ -65,6 +65,11 @@ RESET ROLE;
 -- 4. Encapsulamiento de soporte (sin UPDATE directo sobre ticket)
 SET ROLE rol_soporte;
 UPDATE ticket SET estado = 'RESUELTO' WHERE id = 1; -- ERROR: permission denied for table ticket
+RESET ROLE;
+
+-- 5. La tarea programada lee la vista de renovaciones (RF-08)
+SET ROLE rol_tareas;
+SELECT count(*) FROM v_suscripciones_por_vencer; -- OK
 RESET ROLE;
 ```
 

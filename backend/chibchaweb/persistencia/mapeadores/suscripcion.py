@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Any
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import Q
 
 from chibchaweb.dominio.cuentas import Distribuidor
@@ -97,7 +97,14 @@ class MapeadorSuscripcion(Mapeador[Suscripcion], RepositorioSuscripcion):
 
     # --- RepositorioSuscripcion -----------------------------------------------------------------
     def buscar_vencidas(self, fecha: date) -> list[Suscripcion]:
-        return self._cargar(SuscripcionOrm.objects.filter(activa=True, fecha_corte__lte=fecha))
+        """RF-08: suscripciones activas con corte ≤ ``fecha``, según ``v_suscripciones_por_vencer`` (T05)."""
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT id, id_titular FROM v_suscripciones_por_vencer WHERE fecha_corte <= %s ORDER BY id",
+                [fecha],
+            )
+            filas = cursor.fetchall()
+        return self._cargar_filas(filas)
 
     def registrar_pago(self, pago: Pago) -> None:
         """Inserta un pago nuevo; si el pago ya tiene id (ya se escribió) no hace nada."""
@@ -176,7 +183,10 @@ class MapeadorSuscripcion(Mapeador[Suscripcion], RepositorioSuscripcion):
 
     # --- consultas ------------------------------------------------------------------------------
     def _cargar(self, consulta) -> list[Suscripcion]:
-        filas = list(consulta.order_by("id").values_list("id", "titular_id"))
+        return self._cargar_filas(consulta.order_by("id").values_list("id", "titular_id"))
+
+    def _cargar_filas(self, filas) -> list[Suscripcion]:
+        filas = list(filas)
         cargador = Cargador(self._gestor)
         self._clientes(cargador, {titular for _, titular in filas})
         return [s for id, _ in filas if (s := cargador.suscripcion(id)) is not None]
