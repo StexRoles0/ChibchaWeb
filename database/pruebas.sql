@@ -9,18 +9,17 @@
 -- igual. Todo el archivo va además dentro de BEGIN … ROLLBACK.
 --
 -- Se ejecuta con database/probar.sh, que crea una BD temporal y aplica antes
--- 01 → 02 → 03 → 05. A mano (sobre una BD recién reiniciada):
---   psql -v ON_ERROR_STOP=1 -d chibchaweb -f database/pruebas.sql
--- Termina con error (código de salida distinto de 0) si falla algún caso.
+-- 01 → 02 → 03 → 05. A mano, sobre una BD recién reiniciada y sin los datos
+-- de volumen de 06:
+--   psql -q -v ON_ERROR_STOP=1 -d chibchaweb -f database/pruebas.sql
+-- o en DBeaver con Alt+X (ver docs/bd/ejecutar-scripts-dbeaver.md). No usa
+-- comandos de psql, así que corre igual en los dos.
+-- Termina con error si falla algún caso.
 -- =====================================================================
 
-\set QUIET on
-\set ON_ERROR_STOP on
-\pset footer off
--- Solo se muestran advertencias y errores, no los NOTICE de los procedimientos
-SET client_min_messages = warning;
-
 BEGIN;
+-- Solo se muestran advertencias y errores, no los NOTICE de los procedimientos
+SET LOCAL client_min_messages = warning;
 
 CREATE TEMP TABLE resultado (
     n        SERIAL PRIMARY KEY,
@@ -420,11 +419,87 @@ CALL pg_temp.caso('T04 índices', 'Los pagos por comisionar usan idx_pago_por_co
                                           'idx_pago_por_comisionar'))$q$);
 
 -- =====================================================================
+-- T05 · Función fn_monto_periodo y vistas de consulta
+-- =====================================================================
+CALL pg_temp.caso('T05 fn_monto_periodo', 'Coincide con la fórmula en los 3 paquetes × 4 planes',
+    $q$SELECT 1$q$,
+    p_verif => $q$(SELECT count(*) = 12 AND bool_and(fn_monto_periodo(pq.id, pl.id)
+                                                   = round(pq.tarifa_mensual * pl.meses * (1 - pl.descuento), 2))
+                   FROM paquete_hosting pq CROSS JOIN plan_pago pl)$q$);
+CALL pg_temp.caso('T05 fn_monto_periodo', 'Paquete que no existe',
+    $q$SELECT fn_monto_periodo(999, 1)$q$, p_error => 'El paquete 999 no existe');
+CALL pg_temp.caso('T05 fn_monto_periodo', 'Plan que no existe',
+    $q$SELECT fn_monto_periodo(1, 999)$q$, p_error => 'El plan de pago 999 no existe');
+CALL pg_temp.caso('T05 fn_monto_periodo', 'pr_contratar_hosting cobra fn_monto_periodo',
+    $q$UPDATE tarjeta_credito SET vencimiento = current_date + 365 WHERE id = (SELECT id_medio_pago FROM cliente WHERE id = 16);
+       CALL pr_contratar_hosting(16, 'monto-t05.chibchaweb.co', 'UNIX', 3, 4, 'REF-T05')$q$,
+    p_verif => $q$(SELECT p.monto = fn_monto_periodo(3, 4)
+                     FROM pago p JOIN suscripcion s ON s.id = p.id_suscripcion
+                     JOIN sitio_web w ON w.id = s.id_sitio
+                    WHERE w.subdominio = 'monto-t05.chibchaweb.co')$q$);
+CALL pg_temp.caso('T05 fn_monto_periodo', 'pr_registrar_renovacion cobra fn_monto_periodo',
+    $q$CALL pr_registrar_renovacion(1, 'REF-T05-R', '2026-11-10', NULL)$q$,
+    p_verif => $q$(SELECT p.monto = fn_monto_periodo(s.id_paquete, s.id_plan)
+                     FROM pago p JOIN suscripcion s ON s.id = p.id_suscripcion
+                    WHERE p.referencia_franquicia = 'REF-T05-R')$q$);
+
+CALL pg_temp.caso('T05 vistas', 'v_comision_detalle: base y monto iguales a la consulta original',
+    $q$SELECT 1$q$,
+    p_verif => $q$(SELECT count(*) = (SELECT count(*) FROM comision)
+                      AND bool_and(v.base = o.base AND v.monto = round(o.base * o.porcentaje, 2)
+                                   AND v.pagada = (o.numero IS NOT NULL))
+                     FROM v_comision_detalle v
+                     JOIN (SELECT c.id, c.porcentaje, coalesce(sum(p.monto), 0) AS base, ch.numero
+                             FROM comision c
+                             LEFT JOIN pago p ON p.id_comision = c.id
+                             LEFT JOIN cheque ch ON ch.id_comision = c.id
+                            GROUP BY c.id, ch.numero) o ON o.id = v.id)$q$);
+CALL pg_temp.caso('T05 vistas', 'v_comision_detalle: el cheque tiene el monto de la vista (RN-18)',
+    $q$SELECT 1$q$,
+    p_verif => $q$(SELECT bool_and(cheque_monto = monto) FROM v_comision_detalle WHERE pagada)$q$);
+CALL pg_temp.caso('T05 vistas', 'v_bandeja_tickets: solo ABIERTO o ESCALADO, todos los que hay',
+    $q$SELECT 1$q$,
+    p_verif => $q$(SELECT count(*) = (SELECT count(*) FROM ticket WHERE estado <> 'RESUELTO')
+                      AND bool_and(estado IN ('ABIERTO', 'ESCALADO'))
+                     FROM v_bandeja_tickets)$q$);
+CALL pg_temp.caso('T05 vistas', 'v_bandeja_tickets: un ticket resuelto sale de la bandeja',
+    $q$INSERT INTO movimiento_ticket (id_ticket, id_responsable, id_nivel_resultante, observacion, estado_resultante)
+       SELECT id, 8, id_nivel_actual, 'Resuelto en la prueba', 'RESUELTO' FROM v_bandeja_tickets ORDER BY id LIMIT 1$q$,
+    p_verif => $q$(SELECT count(*) = (SELECT count(*) FROM ticket WHERE estado <> 'RESUELTO') FROM v_bandeja_tickets)$q$);
+CALL pg_temp.caso('T05 vistas', 'v_suscripciones_por_vencer: solo activas, con el monto de renovación',
+    $q$SELECT 1$q$,
+    p_verif => $q$(SELECT count(*) = (SELECT count(*) FROM suscripcion WHERE activa)
+                      AND bool_and(v.monto_renovacion = fn_monto_periodo(s.id_paquete, s.id_plan))
+                     FROM v_suscripciones_por_vencer v JOIN suscripcion s ON s.id = v.id)$q$);
+CALL pg_temp.caso('T05 vistas', 'v_suscripciones_por_vencer: una suscripción renovada sale del corte',
+    $q$CALL pr_registrar_renovacion(1, 'REF-T05-V', '2026-11-10', NULL)$q$,
+    p_verif => $q$NOT EXISTS (SELECT 1 FROM v_suscripciones_por_vencer WHERE id = 1 AND fecha_corte <= DATE '2026-11-10')$q$);
+CALL pg_temp.caso('T05 vistas', 'mv_resumen_mensual: suma lo mismo que los pagos EXITOSO',
+    $q$SELECT 1$q$,
+    p_verif => $q$(SELECT sum(ingresos) = (SELECT sum(monto) FROM pago WHERE estado = 'EXITOSO') FROM mv_resumen_mensual)$q$);
+CALL pg_temp.caso('T05 vistas', 'mv_resumen_mensual: REFRESH CONCURRENTLY toma un pago nuevo',
+    $q$CALL pr_registrar_renovacion(1, 'REF-T05-M', '2026-11-10', NULL);
+       REFRESH MATERIALIZED VIEW CONCURRENTLY mv_resumen_mensual$q$,
+    p_verif => $q$(SELECT sum(ingresos) = (SELECT sum(monto) FROM pago WHERE estado = 'EXITOSO') FROM mv_resumen_mensual)$q$);
+
+CALL pg_temp.caso('T05 vistas', 'rol_soporte lee v_bandeja_tickets',
+    $q$SET LOCAL ROLE rol_soporte; CREATE TEMP TABLE x AS SELECT * FROM v_bandeja_tickets$q$,
+    p_verif => $q$(SELECT count(*) > 0 FROM x)$q$);
+CALL pg_temp.caso('T05 vistas', 'rol_soporte no lee v_comision_detalle',
+    $q$SET LOCAL ROLE rol_soporte; CREATE TEMP TABLE x AS SELECT * FROM v_comision_detalle$q$, p_error => '42501');
+CALL pg_temp.caso('T05 vistas', 'rol_distribuidor lee v_comision_detalle',
+    $q$SET LOCAL ROLE rol_distribuidor; CREATE TEMP TABLE x AS SELECT * FROM v_comision_detalle$q$,
+    p_verif => $q$(SELECT count(*) > 0 FROM x)$q$);
+CALL pg_temp.caso('T05 vistas', 'rol_tareas lee v_suscripciones_por_vencer',
+    $q$SET LOCAL ROLE rol_tareas; CREATE TEMP TABLE x AS SELECT * FROM v_suscripciones_por_vencer$q$,
+    p_verif => $q$(SELECT count(*) > 0 FROM x)$q$);
+CALL pg_temp.caso('T05 vistas', 'rol_cliente no lee mv_resumen_mensual',
+    $q$SET LOCAL ROLE rol_cliente; CREATE TEMP TABLE x AS SELECT * FROM mv_resumen_mensual$q$, p_error => '42501');
+
+-- =====================================================================
 -- Resultado
 -- =====================================================================
-\pset format aligned
-\echo
-\echo 'Casos que fallaron:'
+-- Casos que fallaron (no devuelve filas si todo pasó)
 SELECT grupo, caso, detalle FROM resultado WHERE NOT ok ORDER BY n;
 
 SELECT grupo, count(*) FILTER (WHERE ok) AS pasaron, count(*) FILTER (WHERE NOT ok) AS fallaron

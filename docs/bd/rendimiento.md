@@ -7,9 +7,9 @@ Este informe muestra cómo se comportan las consultas críticas de ChibchaWeb co
 ```bash
 # 1. BD desde cero y datos de volumen (unos 7 s; no se monta en initdb)
 docker compose exec db psql -U chibcha -d chibchaweb -f /database/00_reset.sql
-docker compose exec db psql -U chibcha -d chibchaweb -f /database/06_datos_volumen.sql
+docker compose exec db psql -U chibcha -d chibchaweb -v ON_ERROR_STOP=1 -f /database/06_datos_volumen.sql
 
-# 2. Estadísticas al día y planes de las 10 consultas
+# 2. Estadísticas al día y planes de las 16 consultas
 docker compose exec db psql -U chibcha -d chibchaweb -c "VACUUM ANALYZE"
 docker compose exec db psql -U chibcha -d chibchaweb -f /database/rendimiento_consultas.sql
 ```
@@ -96,6 +96,34 @@ El trigger se ejecuta una vez por distribuidor y mes (5 veces al mes), así que 
 ## 8. Archivos
 
 - `database/06_datos_volumen.sql`: datos de volumen (no se monta en initdb).
-- `database/rendimiento_consultas.sql`: los `EXPLAIN (ANALYZE, BUFFERS)` de C1 a C10 (solo lee).
+- `database/rendimiento_consultas.sql`: los `EXPLAIN (ANALYZE, BUFFERS)` de C1 a C16 (solo lee). C11 a C16 son las vistas de T05.
 - `database/01_create.sql`: los cuatro índices nuevos, en la sección "Índices".
 - `database/pruebas.sql`: el grupo "T04 índices" comprueba que los cuatro índices existen y que el planificador los puede usar (`probar.sh` da 79 de 79).
+
+## 9. Vistas y función de consulta (T05)
+
+Las vistas de T05 se comprobaron con los datos de volumen de la sección 2. Cada una se comparó con la consulta original usando `EXCEPT` en los dos sentidos, y ninguna tuvo diferencias:
+
+| Objeto | Filas comparadas | Diferencias |
+|---|---:|---:|
+| `v_comision_detalle` (base, monto y si está pagada) | 127 comisiones | 0 |
+| `v_bandeja_tickets` (nivel 1) | 1 366 tickets | 0 |
+| `v_suscripciones_por_vencer` (corte hasta el 2026-11-10, monto de renovación) | 1 019 suscripciones | 0 |
+| `mv_resumen_mensual` (suma de ingresos contra `pago` EXITOSO) | 332 filas | 0 |
+
+Los planes (consultas C11 a C16 de `rendimiento_consultas.sql`, mediana de 7 ejecuciones):
+
+| Consulta | Qué hace | ms | Buffers | Plan |
+|---|---|---:|---:|---|
+| C11 | Comisiones de un mes desde `v_comision_detalle` | 0.96 | 64 | Index Scan `idx_pago_comision` por cada comisión del mes |
+| C12 | Todas las comisiones desde `v_comision_detalle` | 8.54 | 786 | igual. Es la misma información que C4 (34 ms): sumar con `LATERAL` por comisión usando el índice sale más barato que el `GROUP BY` de C4 |
+| C13 | Bandeja del nivel 1 desde `v_bandeja_tickets` | 6.83 | 133 | Index Scan `idx_ticket_estado` y Hash Join con `usuario` y `sitio_web`. Cuesta más que C1 (1.2 ms) porque además trae el reportante y el sitio |
+| C14 | Suscripciones por renovar desde `v_suscripciones_por_vencer` | 13.25 | 2 422 | Bitmap `idx_suscripcion_corte`. Unos 5 ms son los joins (titular, sitio, tarjeta) y unos 8 ms son las 1 019 llamadas a `fn_monto_periodo`, de unos 8 µs cada una, que leen los catálogos |
+| C15 | Ingresos de 2026 desde `mv_resumen_mensual` | 0.18 | 7 | Seq Scan de la vista materializada (332 filas) |
+| C16 | Lo mismo calculado sobre `pago` | 15.89 | 998 | Seq Scan de `pago`. La vista materializada lo hace unas 90 veces más rápido, a cambio de tener que refrescarla |
+
+Decisiones:
+
+- **`fn_monto_periodo` es `STABLE`, no `IMMUTABLE`.** Lee `paquete_hosting` y `plan_pago`, y una tarifa puede cambiar. Si se marcara `IMMUTABLE`, PostgreSQL podría guardar un resultado viejo dentro de un plan. Su costo en C14 (8 ms para mil suscripciones) es aceptable para una tarea que corre una vez al día. Si se volviera un problema, la vista podría calcular el monto con un join a los catálogos, pero eso repetiría la fórmula, y quitar esa repetición era justamente el objetivo de T05.
+- **Las vistas no tienen `ORDER BY`.** El orden lo pone quien las consulta. Así el planificador puede usar los índices según el filtro (`orden_nivel`, `fecha_corte`, `mes`).
+- **`mv_resumen_mensual` se refresca a mano** con `REFRESH MATERIALIZED VIEW CONCURRENTLY mv_resumen_mensual;`. `CONCURRENTLY` permite seguir leyéndola mientras se actualiza, y para eso necesita el índice único `idx_mv_resumen_mensual (mes, id_paquete, id_plan)`. `06_datos_volumen.sql` la refresca al final.

@@ -3,7 +3,7 @@
 Este documento describe la base de datos de la rama `base-datos`, tal como la crean los scripts de `database/` (PostgreSQL 16). Tiene tres partes:
 
 1. [Tablas y columnas](#1-tablas-y-columnas): una tabla por cada tabla de la BD, con tipo, nulidad, valor por defecto, restricciones, regla y descripción.
-2. [Procedimientos, funciones de trigger y roles](#2-procedimientos-funciones-de-trigger-y-roles).
+2. [Procedimientos, funciones de trigger y roles](#2-procedimientos-funciones-de-trigger-y-roles), con los índices y las vistas de consulta (2.5).
 3. [Matriz regla → objeto de BD](#3-matriz-regla--objeto-de-bd): qué restricción, trigger, procedimiento o rol implementa cada regla.
 
 **Cómo se mantiene.** Las descripciones salen de los `COMMENT ON TABLE/COLUMN` del final de `database/01_create.sql`. La sección 1 se regenera con:
@@ -332,7 +332,7 @@ Todos están en `database/03_procedimientos_triggers.sql` y `database/05_roles.s
 | `pr_calcular_comisiones` | `p_mes DATE` (día 1 del mes) | RF-09 | Valida que el mes terminó y que no está liquidado; por cada distribuidor activo con pagos exitosos sin comisionar en el mes, inserta la comisión (el trigger RN-11 pone categoría y porcentaje) y marca los pagos. | `comision`, `pago` | `FOR UPDATE` de distribuidores activos (en orden de id) y de sus pagos del mes |
 | `pr_escalar_ticket` | `p_ticket INTEGER, p_empleado INTEGER, p_motivo TEXT` | RF-14 | Valida motivo, empleado activo de Soporte, ticket no resuelto y que no esté en el último nivel; inserta un `movimiento_ticket` `ESCALADO` al nivel siguiente (los triggers RN-13 y RN-14 hacen el resto). | `movimiento_ticket` (y `ticket` vía trigger) | `FOR UPDATE OF ticket` |
 
-La fórmula del monto de un periodo, `round(tarifa_mensual × meses × (1 − descuento), 2)`, está repetida en `pr_contratar_hosting` y `pr_registrar_renovacion`. T05 la lleva a `fn_monto_periodo`.
+La fórmula del monto de un periodo, `round(tarifa_mensual × meses × (1 − descuento), 2)`, vive en la función `fn_monto_periodo` (T05), que usan `pr_contratar_hosting` y `pr_registrar_renovacion`.
 
 ### 2.2 Triggers
 
@@ -377,7 +377,21 @@ Los cinco son roles de grupo `NOLOGIN` creados por `05_roles.sql`. Parten de `RE
 | `rol_soporte` | Empleado de soporte | `SELECT, UPDATE` en `ticket`; `SELECT, INSERT` en `movimiento_ticket`; `SELECT` en `usuario`, `empleado`, `sitio_web`. **Nada** sobre `tarjeta_credito` ni `pago`. | `pr_escalar_ticket` |
 | `rol_tareas` | Tarea programada | `SELECT` en `cliente`, `tarjeta_credito`; `SELECT, UPDATE` en `suscripcion`; `SELECT, INSERT` en `pago` | `pr_registrar_renovacion` |
 
+Permisos sobre las vistas y la función de T05: `v_comision_detalle` para `rol_administrativo` y `rol_distribuidor`; `v_bandeja_tickets` para `rol_soporte`; `v_suscripciones_por_vencer` para `rol_tareas` y `rol_administrativo`; `mv_resumen_mensual` para `rol_administrativo`; `EXECUTE` de `fn_monto_periodo` para `rol_cliente`, `rol_administrativo` y `rol_tareas`. Una vista se consulta con los permisos de su propietario, así que el rol no necesita permisos sobre las tablas que la forman. Por ahora `rol_distribuidor` ve las comisiones de todos los distribuidores; filtrar por el distribuidor de la sesión (RLS) le toca a T07.
+
 T07 cambia esta tabla (RLS, permisos por columna y usuarios con `LOGIN`).
+
+### 2.5 Función y vistas de consulta (T05)
+
+Están al final de `03_procedimientos_triggers.sql`. Ninguna vista tiene `ORDER BY`: el orden lo pone la consulta que la usa. Los planes de ejecución con los datos de volumen están en [rendimiento.md](rendimiento.md#9-vistas-y-función-de-consulta-t05).
+
+| Objeto | Tipo | Requerimiento | Qué devuelve | Uso típico |
+|---|---|---|---|---|
+| `fn_monto_periodo(p_paquete INTEGER, p_plan INTEGER)` | Función `STABLE`, `RETURNS NUMERIC(10,2)` | RF-07, RF-08 | `round(tarifa_mensual × meses × (1 − descuento), 2)`. Lanza un error si el paquete o el plan no existen. Es la única copia de la fórmula: la usan `pr_contratar_hosting`, `pr_registrar_renovacion` y `v_suscripciones_por_vencer`. | `SELECT fn_monto_periodo(2, 3);` |
+| `v_comision_detalle` | Vista | RF-09, RF-10, RF-11 | Una fila por comisión con la forma de `ComisionBD`: `id`, `id_distribuidor`, `distribuidor`, `codigo`, `mes` (AAAA-MM), `fecha_inicio`, `fecha_fin`, `clientes_referidos`, `categoria`, `porcentaje`, `base` (suma de sus pagos), `monto` (`round(base × porcentaje, 2)`), `pagada`, `cheque_numero`, `cheque_fecha_emision`, `cheque_monto`. | `SELECT * FROM v_comision_detalle WHERE mes = '2026-10' ORDER BY distribuidor;` |
+| `v_bandeja_tickets` | Vista | RF-13 | Tickets `ABIERTO` o `ESCALADO` con `id`, `descripcion`, `categoria`, `estado`, `fecha_creacion`, `id_nivel_actual`, `nivel`, `orden_nivel`, `id_reportante`, `reportante`, `tipo_reportante`, `id_sitio_afectado` y `sitio`. | `SELECT * FROM v_bandeja_tickets WHERE orden_nivel = 1 ORDER BY fecha_creacion;` |
+| `v_suscripciones_por_vencer` | Vista | RF-08 | Suscripciones activas con `id`, `id_titular`, `titular`, `sitio`, `paquete`, `plan`, `meses`, `fecha_corte`, `dias_para_corte`, `monto_renovacion`, `ultimos_digitos`, `vencimiento_tarjeta` y `tarjeta_vencida_al_corte`. No trae el número de la tarjeta. | `SELECT * FROM v_suscripciones_por_vencer WHERE fecha_corte <= current_date;` |
+| `mv_resumen_mensual` | Vista materializada, con el índice único `idx_mv_resumen_mensual (mes, id_paquete, id_plan)` | Reportes | Ingresos de los pagos `EXITOSO` por `mes`, `id_paquete`, `paquete`, `id_plan` y `plan`, con `pagos` (cantidad) e `ingresos` (suma). | `REFRESH MATERIALIZED VIEW CONCURRENTLY mv_resumen_mensual;` y después `SELECT * FROM mv_resumen_mensual ORDER BY mes;` |
 
 ## 3. Matriz regla → objeto de BD
 
@@ -411,13 +425,13 @@ Los enunciados de RN-01…RN-14 están resumidos a partir de lo que hacen los sc
 
 | Requerimiento | Objeto(s) de BD | Rol que lo ejecuta |
 |---|---|---|
-| RF-07 Contratar hosting | `pr_contratar_hosting`; triggers RN-12 | `rol_cliente` |
-| RF-08 Cobrar renovaciones | `pr_registrar_renovacion`; índice `idx_suscripcion_corte`; trigger RN-12 | `rol_tareas` |
-| RF-09 Calcular comisiones | `pr_calcular_comisiones`; trigger RN-11; índices `idx_cliente_distribuidor` e `idx_pago_por_comisionar` | `rol_administrativo` |
-| RF-10 Registrar cheque | tabla `cheque` (`cheque_id_comision_key`, `cheque_numero_key`, `cheque_monto_check`); trigger RN-18 | `rol_administrativo` |
-| RF-11 Comisiones del distribuidor | tablas `comision` y `cheque` | `rol_distribuidor` |
+| RF-07 Contratar hosting | `pr_contratar_hosting`; `fn_monto_periodo`; triggers RN-12 | `rol_cliente` |
+| RF-08 Cobrar renovaciones | `pr_registrar_renovacion`; `fn_monto_periodo`; vista `v_suscripciones_por_vencer`; índice `idx_suscripcion_corte`; trigger RN-12 | `rol_tareas` |
+| RF-09 Calcular comisiones | `pr_calcular_comisiones`; trigger RN-11; vista `v_comision_detalle`; índices `idx_cliente_distribuidor` e `idx_pago_por_comisionar` | `rol_administrativo` |
+| RF-10 Registrar cheque | tabla `cheque` (`cheque_id_comision_key`, `cheque_numero_key`, `cheque_monto_check`); trigger RN-18; vista `v_comision_detalle` (monto a pagar) | `rol_administrativo` |
+| RF-11 Comisiones del distribuidor | tablas `comision` y `cheque`; vista `v_comision_detalle` | `rol_distribuidor` |
 | RF-12 Registrar ticket | tabla `ticket` (`ticket_categoria_check`, `estado DEFAULT 'ABIERTO'`) | `rol_cliente` (y empleados) |
-| RF-13 Bandeja por nivel | índices `idx_ticket_estado` e `idx_ticket_fecha` | `rol_soporte` |
+| RF-13 Bandeja por nivel | vista `v_bandeja_tickets`; índices `idx_ticket_estado` e `idx_ticket_fecha` | `rol_soporte` |
 | RF-14 Escalar ticket | `pr_escalar_ticket`; triggers RN-13 y RN-14 | `rol_soporte` |
 | RF-15 Resolver ticket | `INSERT` en `movimiento_ticket` con `estado_resultante = 'RESUELTO'`; trigger RN-14 | `rol_soporte` |
 

@@ -4,7 +4,10 @@
 -- (ejecutar después de 01 → 02 → 03 → 05; no se carga en el arranque de
 --  Docker para que la BD de desarrollo siga pequeña)
 --
---   docker compose exec db psql -U chibcha -d chibchaweb -f /database/06_datos_volumen.sql
+--   docker compose exec db psql -U chibcha -d chibchaweb -v ON_ERROR_STOP=1 -f /database/06_datos_volumen.sql
+--
+-- No usa comandos de psql, así que también corre en DBeaver con Alt+X
+-- (ver docs/bd/ejecutar-scripts-dbeaver.md).
 --
 -- Agrega, con generate_series y una semilla fija (los datos salen iguales
 -- en cada corrida sobre una BD recién reiniciada):
@@ -18,7 +21,6 @@
 -- La clave de las tarjetas es la de desarrollo, CLAVE_PGP = chibcha-demo-2026.
 -- =====================================================================
 
-\set ON_ERROR_STOP on
 SET client_min_messages = warning;
 DO $$ BEGIN PERFORM setseed(0.2026); END $$;  -- misma semilla: mismos datos en cada corrida
 
@@ -203,6 +205,9 @@ SELECT c.id, 'CHQ-VOL-' || lpad(c.id::text, 6, '0'), u.nombre,
  WHERE NOT EXISTS (SELECT 1 FROM cheque ch WHERE ch.id_comision = c.id)
    AND c.fecha_inicio < DATE '2026-06-01'
  GROUP BY c.id, u.nombre;
+
+-- La vista materializada de T05 se llenó con los datos de 02_datos.sql
+REFRESH MATERIALIZED VIEW mv_resumen_mensual;
 
 ANALYZE;
 

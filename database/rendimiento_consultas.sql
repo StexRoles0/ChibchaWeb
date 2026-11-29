@@ -79,3 +79,32 @@ SELECT s.id, w.subdominio, s.fecha_corte, s.activa
 \echo '== C10 · Historial de un ticket (detalle del ticket)'
 EXPLAIN (ANALYZE, BUFFERS)
 SELECT * FROM movimiento_ticket WHERE id_ticket = 1500 ORDER BY fecha;
+
+-- ---------------------------------------------------------------------
+-- Vistas y función de T05 (ver docs/bd/rendimiento.md §9)
+-- ---------------------------------------------------------------------
+
+\echo '== C11 · Comisiones de un mes desde v_comision_detalle (RF-09)'
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT * FROM v_comision_detalle WHERE mes = '2026-07' ORDER BY distribuidor;
+
+\echo '== C12 · Todas las comisiones desde v_comision_detalle (igual que C4)'
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT * FROM v_comision_detalle ORDER BY fecha_inicio DESC, distribuidor;
+
+\echo '== C13 · Bandeja del nivel 1 desde v_bandeja_tickets (igual que C1)'
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT * FROM v_bandeja_tickets WHERE orden_nivel = 1 ORDER BY fecha_creacion;
+
+\echo '== C14 · Suscripciones por renovar desde v_suscripciones_por_vencer (igual que C2)'
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT * FROM v_suscripciones_por_vencer WHERE fecha_corte <= DATE '2026-11-10' ORDER BY fecha_corte;
+
+\echo '== C15 · Ingresos de 2026 desde mv_resumen_mensual'
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT mes, sum(ingresos) FROM mv_resumen_mensual WHERE mes >= DATE '2026-01-01' GROUP BY mes ORDER BY mes;
+
+\echo '== C16 · Ingresos de 2026 calculados sobre pago (lo que evita la vista materializada)'
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT date_trunc('month', fecha)::date, sum(monto) FROM pago
+ WHERE estado = 'EXITOSO' AND fecha >= DATE '2026-01-01' GROUP BY 1 ORDER BY 1;

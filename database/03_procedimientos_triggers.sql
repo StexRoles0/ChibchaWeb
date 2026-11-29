@@ -20,6 +20,13 @@
 --   RN-17  trg_fecha_modificacion     BEFORE UPDATE ON usuario
 --   RN-18  trg_validar_cheque         BEFORE INSERT OR UPDATE ON cheque
 --   RN-19  trg_proteger_pago_comisionado  BEFORE UPDATE OR DELETE ON pago
+--
+-- Funciones y vistas de consulta (T05):
+--   fn_monto_periodo(paquete, plan)   monto de un periodo (RF-07, RF-08)
+--   v_comision_detalle                comisiones con base, monto y cheque (RF-09, RF-10, RF-11)
+--   v_bandeja_tickets                 tickets abiertos o escalados (RF-13)
+--   v_suscripciones_por_vencer        suscripciones activas y su próximo cobro (RF-08)
+--   mv_resumen_mensual                ingresos por mes, paquete y plan (vista materializada)
 -- =====================================================================
 
 -- =====================================================================
@@ -280,6 +287,35 @@ CREATE OR REPLACE TRIGGER trg_proteger_pago_comisionado
     FOR EACH ROW EXECUTE FUNCTION fn_proteger_pago_comisionado();
 
 -- =====================================================================
+-- FUNCIÓN DE CONSULTA (T05)
+-- =====================================================================
+
+-- Monto de un periodo de suscripción: tarifa mensual del paquete × meses del
+-- plan × (1 − descuento del plan), redondeado a 2 decimales. Es la única
+-- copia de la fórmula: la usan pr_contratar_hosting, pr_registrar_renovacion
+-- y v_suscripciones_por_vencer. STABLE porque lee los catálogos.
+CREATE OR REPLACE FUNCTION fn_monto_periodo(p_paquete INTEGER, p_plan INTEGER)
+RETURNS NUMERIC(10,2) LANGUAGE plpgsql STABLE AS $$
+DECLARE
+    v_tarifa     NUMERIC(10,2);
+    v_meses      SMALLINT;
+    v_descuento  NUMERIC(4,2);
+BEGIN
+    SELECT tarifa_mensual INTO v_tarifa FROM paquete_hosting WHERE id = p_paquete;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'El paquete % no existe', p_paquete;
+    END IF;
+    SELECT meses, descuento INTO v_meses, v_descuento FROM plan_pago WHERE id = p_plan;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'El plan de pago % no existe', p_plan;
+    END IF;
+    RETURN round(v_tarifa * v_meses * (1 - v_descuento), 2);
+END; $$;
+
+COMMENT ON FUNCTION fn_monto_periodo(INTEGER, INTEGER) IS
+    'Monto de un periodo de suscripción: round(tarifa_mensual × meses × (1 − descuento), 2). La usan pr_contratar_hosting, pr_registrar_renovacion y v_suscripciones_por_vencer (T05).';
+
+-- =====================================================================
 -- PROCEDIMIENTOS ALMACENADOS
 -- =====================================================================
 
@@ -298,10 +334,8 @@ DECLARE
     v_activo       BOOLEAN;
     v_vencimiento  DATE;
     v_digitos      CHAR(4);
-    v_tarifa       NUMERIC(10,2);
     v_paquete      VARCHAR(40);
     v_meses        SMALLINT;
-    v_descuento    NUMERIC(4,2);
     v_monto        NUMERIC(10,2);
     v_sitio        INTEGER;
     v_suscripcion  INTEGER;
@@ -326,13 +360,13 @@ BEGIN
     END IF;
 
     -- Paquete, plan, plataforma y subdominio
-    SELECT nombre, tarifa_mensual INTO v_paquete, v_tarifa
+    SELECT nombre INTO v_paquete
       FROM paquete_hosting WHERE id = p_paquete;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'El paquete % no existe', p_paquete;
     END IF;
 
-    SELECT meses, descuento INTO v_meses, v_descuento
+    SELECT meses INTO v_meses
       FROM plan_pago WHERE id = p_plan;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'El plan de pago % no existe', p_plan;
@@ -350,7 +384,7 @@ BEGIN
     END IF;
 
     -- Monto del primer ciclo y resultado del cobro
-    v_monto := round(v_tarifa * v_meses * (1 - v_descuento), 2);
+    v_monto := fn_monto_periodo(p_paquete, p_plan);
     IF p_referencia IS NULL THEN
         RAISE EXCEPTION 'La franquicia rechazó el cobro de % USD a la tarjeta terminada en %: no se crea la suscripción',
             v_monto, v_digitos;
@@ -485,9 +519,9 @@ LANGUAGE plpgsql AS $$
 DECLARE
     v_activa       BOOLEAN;
     v_corte        DATE;
+    v_paquete      INTEGER;
+    v_plan         INTEGER;
     v_meses        SMALLINT;
-    v_descuento    NUMERIC(4,2);
-    v_tarifa       NUMERIC(10,2);
     v_vencimiento  DATE;
     v_digitos      CHAR(4);
     v_monto        NUMERIC(10,2);
@@ -498,12 +532,11 @@ BEGIN
     END IF;
 
     -- Bloquea la suscripción: dos corridas simultáneas no la cobran dos veces
-    SELECT s.activa, s.fecha_corte, pl.meses, pl.descuento, pq.tarifa_mensual,
+    SELECT s.activa, s.fecha_corte, s.id_paquete, s.id_plan, pl.meses,
            t.vencimiento, t.ultimos_digitos
-      INTO v_activa, v_corte, v_meses, v_descuento, v_tarifa, v_vencimiento, v_digitos
+      INTO v_activa, v_corte, v_paquete, v_plan, v_meses, v_vencimiento, v_digitos
       FROM suscripcion s
       JOIN plan_pago pl       ON pl.id = s.id_plan
-      JOIN paquete_hosting pq ON pq.id = s.id_paquete
       JOIN cliente c          ON c.id = s.id_titular
       JOIN tarjeta_credito t  ON t.id = c.id_medio_pago
      WHERE s.id = p_suscripcion
@@ -527,7 +560,7 @@ BEGIN
         RETURN;
     END IF;
 
-    v_monto := round(v_tarifa * v_meses * (1 - v_descuento), 2);
+    v_monto := fn_monto_periodo(v_paquete, v_plan);
     v_fecha_pago := CASE WHEN p_fecha = current_date THEN localtimestamp ELSE p_fecha::timestamp END;
 
     IF p_referencia IS NULL OR trim(p_referencia) = '' THEN
@@ -609,3 +642,137 @@ BEGIN
     RAISE NOTICE 'Ticket % escalado del nivel % (%) al nivel % (%)',
         p_ticket, v_orden, v_nombre, v_orden + 1, v_nombre_sig;
 END; $$;
+
+-- =====================================================================
+-- VISTAS DE CONSULTA (T05)
+-- Las vistas no llevan ORDER BY: el orden lo pone la consulta que las usa.
+-- 01_create.sql las borra con DROP TABLE ... CASCADE, así que este script
+-- las vuelve a crear en cada reinicio. Los GRANT están en 05_roles.sql.
+-- =====================================================================
+
+-- RF-09, RF-10, RF-11 · Comisiones con su base, su monto y su cheque. Tiene la
+-- forma de ComisionBD (docs/bd/adaptacion-bd.md §3.2). La base es la suma de
+-- los pagos que pr_calcular_comisiones asoció a la comisión, y el monto es
+-- round(base × porcentaje, 2), el mismo que exige el trigger RN-18.
+CREATE OR REPLACE VIEW v_comision_detalle AS
+SELECT c.id,
+       c.id_beneficiario                       AS id_distribuidor,
+       u.nombre                                AS distribuidor,
+       d.codigo,
+       to_char(c.fecha_inicio, 'YYYY-MM')      AS mes,
+       c.fecha_inicio,
+       c.fecha_fin,
+       c.clientes_referidos,
+       c.nombre_categoria                      AS categoria,
+       c.porcentaje,
+       b.base,
+       round(b.base * c.porcentaje, 2)         AS monto,
+       ch.id IS NOT NULL                       AS pagada,
+       ch.numero                               AS cheque_numero,
+       ch.fecha_emision                        AS cheque_fecha_emision,
+       ch.monto                                AS cheque_monto
+  FROM comision c
+  JOIN distribuidor d ON d.id = c.id_beneficiario
+  JOIN usuario u      ON u.id = d.id
+  CROSS JOIN LATERAL (SELECT coalesce(sum(p.monto), 0)::NUMERIC(12,2) AS base
+                        FROM pago p
+                       WHERE p.id_comision = c.id) b
+  LEFT JOIN cheque ch ON ch.id_comision = c.id;
+
+COMMENT ON VIEW v_comision_detalle IS
+    'Comisiones con distribuidor, mes, base (suma de sus pagos), monto (round(base × porcentaje, 2)) y cheque si lo tiene. Forma de ComisionBD (RF-09, RF-10, RF-11). T05.';
+COMMENT ON COLUMN v_comision_detalle.mes    IS 'Mes liquidado en formato AAAA-MM.';
+COMMENT ON COLUMN v_comision_detalle.base   IS 'Suma de pago.monto de los pagos con este id_comision.';
+COMMENT ON COLUMN v_comision_detalle.monto  IS 'Monto a pagar: round(base × porcentaje, 2). Es el monto que exige el trigger RN-18 al cheque.';
+COMMENT ON COLUMN v_comision_detalle.pagada IS 'Verdadero si la comisión ya tiene cheque (RF-10).';
+
+-- RF-13 · Bandeja de soporte: tickets ABIERTO o ESCALADO con su nivel, quién
+-- lo reportó y el sitio afectado. La bandeja de un nivel es
+--   SELECT * FROM v_bandeja_tickets WHERE orden_nivel = 1 ORDER BY fecha_creacion;
+CREATE OR REPLACE VIEW v_bandeja_tickets AS
+SELECT t.id,
+       t.descripcion,
+       t.categoria,
+       t.estado,
+       t.fecha_creacion,
+       t.id_nivel_actual,
+       n.nombre        AS nivel,
+       n.orden         AS orden_nivel,
+       t.id_reportante,
+       u.nombre        AS reportante,
+       u.tipo          AS tipo_reportante,
+       t.id_sitio_afectado,
+       w.subdominio    AS sitio
+  FROM ticket t
+  JOIN nivel_servicio n ON n.id = t.id_nivel_actual
+  JOIN usuario u        ON u.id = t.id_reportante
+  LEFT JOIN sitio_web w ON w.id = t.id_sitio_afectado
+ WHERE t.estado IN ('ABIERTO', 'ESCALADO');
+
+COMMENT ON VIEW v_bandeja_tickets IS
+    'Tickets ABIERTO o ESCALADO con nivel, orden del nivel, reportante y sitio afectado (RF-13). Se filtra por orden_nivel y se ordena por fecha_creacion. T05.';
+COMMENT ON COLUMN v_bandeja_tickets.orden_nivel IS 'Orden del nivel actual del ticket (1 a 3).';
+COMMENT ON COLUMN v_bandeja_tickets.sitio       IS 'Subdominio del sitio afectado; nulo si el ticket no es de un sitio.';
+
+-- RF-08 · Suscripciones activas con su fecha de corte y lo que se les va a
+-- cobrar. La tarea programada toma las que ya vencieron:
+--   SELECT * FROM v_suscripciones_por_vencer WHERE fecha_corte <= DATE '2026-11-10';
+-- No incluye el número de la tarjeta, solo sus últimos dígitos y su vencimiento.
+CREATE OR REPLACE VIEW v_suscripciones_por_vencer AS
+SELECT s.id,
+       s.id_titular,
+       u.nombre                                  AS titular,
+       w.subdominio                              AS sitio,
+       pq.nombre                                 AS paquete,
+       pl.nombre                                 AS plan,
+       pl.meses,
+       s.fecha_corte,
+       s.fecha_corte - current_date              AS dias_para_corte,
+       fn_monto_periodo(s.id_paquete, s.id_plan) AS monto_renovacion,
+       t.ultimos_digitos,
+       t.vencimiento                             AS vencimiento_tarjeta,
+       t.vencimiento < s.fecha_corte             AS tarjeta_vencida_al_corte
+  FROM suscripcion s
+  JOIN usuario u          ON u.id = s.id_titular
+  JOIN sitio_web w        ON w.id = s.id_sitio
+  JOIN paquete_hosting pq ON pq.id = s.id_paquete
+  JOIN plan_pago pl       ON pl.id = s.id_plan
+  JOIN cliente c          ON c.id = s.id_titular
+  JOIN tarjeta_credito t  ON t.id = c.id_medio_pago
+ WHERE s.activa;
+
+COMMENT ON VIEW v_suscripciones_por_vencer IS
+    'Suscripciones activas con fecha de corte, días que faltan, monto de la renovación (fn_monto_periodo) y si la tarjeta estará vencida al corte (RF-08). Se filtra por fecha_corte. T05.';
+COMMENT ON COLUMN v_suscripciones_por_vencer.dias_para_corte          IS 'fecha_corte − hoy. Negativo si ya venció.';
+COMMENT ON COLUMN v_suscripciones_por_vencer.monto_renovacion         IS 'Monto del próximo periodo: fn_monto_periodo(paquete, plan).';
+COMMENT ON COLUMN v_suscripciones_por_vencer.tarjeta_vencida_al_corte IS 'Verdadero si la tarjeta vence antes de la fecha de corte; pr_registrar_renovacion la inactivará (RN-12).';
+
+-- Ingresos por mes, paquete y plan (pagos EXITOSO). Es una vista
+-- materializada: guarda el resultado y se actualiza a mano, sin bloquear
+-- las lecturas, con
+--   REFRESH MATERIALIZED VIEW CONCURRENTLY mv_resumen_mensual;
+-- CONCURRENTLY necesita el índice único idx_mv_resumen_mensual. Solo el
+-- propietario de la vista puede refrescarla.
+DROP MATERIALIZED VIEW IF EXISTS mv_resumen_mensual;
+CREATE MATERIALIZED VIEW mv_resumen_mensual AS
+SELECT date_trunc('month', p.fecha)::date AS mes,
+       s.id_paquete,
+       pq.nombre                          AS paquete,
+       s.id_plan,
+       pl.nombre                          AS plan,
+       count(*)                           AS pagos,
+       sum(p.monto)                       AS ingresos
+  FROM pago p
+  JOIN suscripcion s      ON s.id = p.id_suscripcion
+  JOIN paquete_hosting pq ON pq.id = s.id_paquete
+  JOIN plan_pago pl       ON pl.id = s.id_plan
+ WHERE p.estado = 'EXITOSO'
+ GROUP BY 1, 2, 3, 4, 5;
+
+CREATE UNIQUE INDEX idx_mv_resumen_mensual ON mv_resumen_mensual (mes, id_paquete, id_plan);
+
+COMMENT ON MATERIALIZED VIEW mv_resumen_mensual IS
+    'Ingresos de pagos EXITOSO por mes, paquete y plan. Se actualiza con REFRESH MATERIALIZED VIEW CONCURRENTLY mv_resumen_mensual. T05.';
+COMMENT ON COLUMN mv_resumen_mensual.mes      IS 'Primer día del mes del pago.';
+COMMENT ON COLUMN mv_resumen_mensual.pagos    IS 'Cantidad de pagos EXITOSO.';
+COMMENT ON COLUMN mv_resumen_mensual.ingresos IS 'Suma de pago.monto de esos pagos.';

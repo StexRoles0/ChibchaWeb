@@ -93,3 +93,16 @@ GRANT SELECT, UPDATE ON suscripcion TO rol_tareas;
 GRANT SELECT, INSERT ON pago TO rol_tareas;
 GRANT USAGE ON SEQUENCE pago_id_seq TO rol_tareas;
 GRANT EXECUTE ON PROCEDURE pr_registrar_renovacion(INTEGER, VARCHAR, DATE, VARCHAR) TO rol_tareas;
+
+-- ---------------------------------------------------------------------
+-- Vistas y función de consulta (T05). Una vista se consulta con los
+-- permisos de su propietario, así que basta con el GRANT sobre la vista.
+-- Pendiente para T07: que cada distribuidor vea solo sus comisiones (RLS).
+-- ---------------------------------------------------------------------
+GRANT SELECT ON v_comision_detalle TO rol_administrativo, rol_distribuidor;
+GRANT SELECT ON v_bandeja_tickets TO rol_soporte;
+GRANT SELECT ON v_suscripciones_por_vencer TO rol_tareas, rol_administrativo;
+GRANT SELECT ON mv_resumen_mensual TO rol_administrativo;
+REVOKE EXECUTE ON FUNCTION fn_monto_periodo(INTEGER, INTEGER) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION fn_monto_periodo(INTEGER, INTEGER)
+    TO rol_cliente, rol_administrativo, rol_tareas;

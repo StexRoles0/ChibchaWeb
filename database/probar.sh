@@ -27,4 +27,4 @@ echo "== Aplicando 01 → 02 → 03 → 05"
 psql -X -q -v ON_ERROR_STOP=1 -d "$BD" -c "SET client_min_messages = warning" -f "$DIR/00_reset.sql" >/dev/null
 
 echo "== Pruebas"
-psql -X -v ON_ERROR_STOP=1 -d "$BD" -f "$DIR/pruebas.sql"
+psql -X -q -P footer=off -v ON_ERROR_STOP=1 -d "$BD" -f "$DIR/pruebas.sql"
