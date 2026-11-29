@@ -135,4 +135,4 @@ Qué hace cada capa:
 
 La sesión es una cookie `HttpOnly` + `SameSite=Lax` y se usa CSRF. Angular habla con el backend por el mismo origen (proxy en desarrollo, nginx en Docker), así que no hace falta CORS.
 
-Permisos: `web/permisos.py` define `TieneOperacion("GESTIONAR_EMPLEADOS")`, que lee `operaciones` de la sesión. Las operaciones de cada rol están en `rol_operacion` (`docs/seed_dev.sql`). El cliente no tiene rol: su permiso es `EsCliente`.
+Permisos: `web/permisos.py` define `TieneOperacion("GESTIONAR_EMPLEADOS")`, que lee `operaciones` de la sesión. Las operaciones de cada rol están en `rol_operacion` (`database/02_datos.sql`). El cliente no tiene rol: su permiso es `EsCliente`.

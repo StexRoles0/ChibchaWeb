@@ -3,7 +3,7 @@
 El trabajo se hace **por capas en el backend y por casos de uso en general**. Primero va la base común (fases 0 a 2) y luego se avanza CU por CU (fase 3), con backend y frontend en paralelo.
 
 ## Fase 0 — Andamiaje
-- `docker-compose.yml` con `db` (postgres:16, que monta `schema.sql` y `seed_dev.sql`), `backend` (python:3.12), `frontend` (node:20 en desarrollo y nginx en producción, con proxy de `/api` al backend) y `tareas` (supercronic).
+- `docker-compose.yml` con `db` (postgres:16, que monta `schema.sql` y `seed_dev.sql`, hoy en `docs/historico/`), `backend` (python:3.12), `frontend` (node:20 en desarrollo y nginx en producción, con proxy de `/api` al backend) y `tareas` (supercronic).
 - `.env.example` con: `DJANGO_SECRET_KEY`, `DATABASE_URL`, `CLAVE_CIFRADO`, `ALGORITMO_CIFRADO=AES`, `RUTA_RESPALDO`, `SIMULAR_EXTERNOS=true`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_DISCOVERY_URL`.
 - Backend: proyecto `config`, paquete `chibchaweb` con las carpetas de `backend/CLAUDE.md`, `pytest`, `ruff`, `import-linter`, `djangorestframework-camel-case`.
 - Frontend: `ng new frontend --standalone --routing --style=scss`, `proxy.conf.json`, ESLint, tokens de diseño y el *shell* (barra superior + menú lateral).

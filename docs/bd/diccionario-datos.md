@@ -1,0 +1,410 @@
+# Diccionario de datos — ChibchaWeb (Bases de Datos Avanzadas)
+
+Este documento describe la base de datos de la rama `base-datos`, tal como la crean los scripts de `database/` (PostgreSQL 16). Tiene tres partes:
+
+1. [Tablas y columnas](#1-tablas-y-columnas): una tabla por cada tabla de la BD, con tipo, nulidad, valor por defecto, restricciones, regla y descripción.
+2. [Procedimientos, funciones de trigger y roles](#2-procedimientos-funciones-de-trigger-y-roles).
+3. [Matriz regla → objeto de BD](#3-matriz-regla--objeto-de-bd): qué restricción, trigger, procedimiento o rol implementa cada regla.
+
+**Cómo se mantiene.** Las descripciones salen de los `COMMENT ON TABLE/COLUMN` del final de `database/01_create.sql`. La sección 1 se regenera con:
+
+```bash
+psql -h localhost -p 5433 -U chibcha -d chibchaweb -At -f database/generar_diccionario.sql
+```
+
+y se pega en lugar de la sección 1 actual. Si se agrega o cambia una columna, primero se actualiza su `COMMENT ON COLUMN` en `01_create.sql` y después se regenera. Las secciones 2 y 3 se mantienen a mano.
+
+**Convenciones.**
+
+- Nombres en `snake_case` y en español. Cada tabla raíz tiene `id SERIAL` como llave primaria.
+- **Herencia por tabla de clase:** `cliente`, `empleado` y `distribuidor` usan como PK el mismo `id` de `usuario` (discriminador `usuario.tipo`); `tarjeta_credito` usa el mismo `id` de `medio_pago` (discriminador `medio_pago.tipo`).
+- Las llaves foráneas se llaman `id_<rol>` y todas son `ON DELETE RESTRICT`: las bajas son lógicas (`usuario.activo`, `suscripcion.activa`), nunca físicas.
+- Las enumeraciones son `VARCHAR` con un `CHECK ... IN (...)` que lista los literales exactos.
+- El dinero es `NUMERIC` en USD. Las fechas y horas son `TIMESTAMP` sin zona.
+- "Regla" lista los códigos RN/RF/RNF de la Entrega 1 que aparecen en la descripción de la columna. La [matriz](#3-matriz-regla--objeto-de-bd) da el detalle.
+
+**Resumen por área (21 tablas).**
+
+| Área | Tablas |
+|---|---|
+| Catálogos | `rol`, `rol_operacion`, `franquicia`, `paquete_hosting`, `plan_pago`, `nivel_servicio` |
+| Cuentas y perfiles | `usuario`, `distribuidor`, `empleado`, `cuenta_acceso`, `direccion`, `medio_pago`, `tarjeta_credito`, `cliente` |
+| Hospedaje | `sitio_web`, `suscripcion` |
+| Facturación y comisiones | `comision`, `pago`, `cheque` |
+| Soporte técnico | `ticket`, `movimiento_ticket` |
+
+## 1. Tablas y columnas
+
+<!-- Desde aquí hasta la sección 2 se genera con database/generar_diccionario.sql -->
+
+### rol
+
+Catálogo de roles de empleado (Administrador, Gestión, Soporte, Facturación, Comercial).
+
+| Columna | Tipo | Nulo | Por defecto | Restricciones | Regla | Descripción |
+|---|---|---|---|---|---|---|
+| `id` | integer | No | `nextval('rol_id_seq')` | PK |  | Identificador del rol. |
+| `nombre` | character varying(40) | No |  | UNIQUE |  | Nombre del rol; único. |
+
+### rol_operacion
+
+Operaciones que habilita cada rol de empleado (relación 1:N con rol).
+
+| Columna | Tipo | Nulo | Por defecto | Restricciones | Regla | Descripción |
+|---|---|---|---|---|---|---|
+| `id_rol` | integer | No |  | FK → rol ON DELETE RESTRICT |  | Rol al que pertenece la operación. |
+| `operacion` | character varying(60) | No |  |  |  | Código de la operación, por ejemplo CALCULAR_COMISIONES o ATENDER_TICKETS. |
+
+Restricciones de tabla: `rol_operacion_pkey` PRIMARY KEY (id_rol, operacion)
+
+### franquicia
+
+Catálogo de franquicias de tarjeta aceptadas (RN-07).
+
+| Columna | Tipo | Nulo | Por defecto | Restricciones | Regla | Descripción |
+|---|---|---|---|---|---|---|
+| `id` | integer | No | `nextval('franquicia_id_seq')` | PK |  | Identificador de la franquicia. |
+| `nombre` | character varying(20) | No |  | UNIQUE<br>CHECK (nombre IN ('VISA', 'MASTERCARD', 'DINERS')) | RN-07 | VISA, MASTERCARD o DINERS (RN-07). |
+| `patron_numero` | character varying(100) | No |  |  |  | Expresión regular que valida el número de tarjeta de la franquicia. |
+
+### paquete_hosting
+
+Catálogo de paquetes de hosting (RN-03).
+
+| Columna | Tipo | Nulo | Por defecto | Restricciones | Regla | Descripción |
+|---|---|---|---|---|---|---|
+| `id` | integer | No | `nextval('paquete_hosting_id_seq')` | PK |  | Identificador del paquete. |
+| `nombre` | character varying(40) | No |  | UNIQUE<br>CHECK (nombre IN ('Chibcha-Platino', 'Chibcha-Plata', 'Chibcha-Oro')) | RN-03 | Chibcha-Platino, Chibcha-Plata o Chibcha-Oro (RN-03). |
+| `tarifa_mensual` | numeric(10,2) | No |  | CHECK (tarifa_mensual > 0) |  | Tarifa mensual en USD; mayor que cero. |
+| `descripcion` | text | Sí |  |  |  | Descripción comercial del paquete. |
+
+### plan_pago
+
+Catálogo de planes de pago (RN-06).
+
+| Columna | Tipo | Nulo | Por defecto | Restricciones | Regla | Descripción |
+|---|---|---|---|---|---|---|
+| `id` | integer | No | `nextval('plan_pago_id_seq')` | PK |  | Identificador del plan. |
+| `nombre` | character varying(20) | No |  | UNIQUE |  | Mensual, Trimestral, Semestral o Anual. |
+| `meses` | smallint | No |  | CHECK (meses IN (1, 3, 6, 12)) | RN-06 | Duración del periodo: 1, 3, 6 o 12 meses (RN-06). |
+| `descuento` | numeric(4,2) | No |  | CHECK ((descuento >= 0) AND (descuento <= 1)) |  | Descuento del plan como fracción entre 0 y 1 (0.15 = 15 %). |
+
+### nivel_servicio
+
+Catálogo de los tres niveles de soporte técnico (RN-10).
+
+| Columna | Tipo | Nulo | Por defecto | Restricciones | Regla | Descripción |
+|---|---|---|---|---|---|---|
+| `id` | integer | No | `nextval('nivel_servicio_id_seq')` | PK |  | Identificador del nivel. |
+| `nombre` | character varying(40) | No |  | UNIQUE |  | Nombre del nivel: Soporte, Gestión o Desarrollo. |
+| `orden` | smallint | No |  | UNIQUE<br>CHECK ((orden >= 1) AND (orden <= 3)) | RN-10 | Posición del nivel, de 1 a 3; única (RN-10). |
+| `es_ultimo` | boolean | No | `false` |  |  | Verdadero en el último nivel: desde allí no se escala. |
+
+### usuario
+
+Datos comunes de todo usuario. Superclase de cliente, empleado y distribuidor (herencia por tabla de clase).
+
+| Columna | Tipo | Nulo | Por defecto | Restricciones | Regla | Descripción |
+|---|---|---|---|---|---|---|
+| `id` | integer | No | `nextval('usuario_id_seq')` | PK |  | Identificador del usuario; lo comparten cliente, empleado o distribuidor. |
+| `tipo` | character varying(15) | No |  | CHECK (tipo IN ('CLIENTE', 'EMPLEADO', 'DISTRIBUIDOR')) |  | Discriminador de la herencia: CLIENTE, EMPLEADO o DISTRIBUIDOR. |
+| `nombre` | character varying(120) | No |  |  |  | Nombre completo o razón social. |
+| `correo` | character varying(120) | No |  | UNIQUE | RN-01 | Correo electrónico; único entre todos los usuarios (RN-01). |
+| `telefono` | character varying(20) | Sí |  |  |  | Teléfono de contacto (opcional). |
+| `activo` | boolean | No | `true` |  |  | Baja lógica: falso cuando el usuario se da de baja. Nunca se borra la fila. |
+| `fecha_registro` | timestamp without time zone | No | `CURRENT_TIMESTAMP` |  |  | Fecha y hora de creación del registro. |
+| `fecha_modificacion` | timestamp without time zone | No | `CURRENT_TIMESTAMP` |  |  | Fecha y hora de la última modificación. |
+Índices adicionales: `idx_usuario_nombre` (lower(nombre))
+
+### distribuidor
+
+Subclase de usuario: distribuidor que refiere clientes y recibe comisiones.
+
+| Columna | Tipo | Nulo | Por defecto | Restricciones | Regla | Descripción |
+|---|---|---|---|---|---|---|
+| `id` | integer | No |  | PK<br>FK → usuario ON DELETE RESTRICT |  | Mismo id del usuario (herencia por tabla de clase). |
+| `documento` | character varying(20) | No |  | UNIQUE |  | NIT o documento del distribuidor; único. |
+| `codigo` | character varying(20) | No |  | UNIQUE | RN-02 | Código de referido que usan sus clientes al registrarse; obligatorio y único (RN-02). |
+
+### empleado
+
+Subclase de usuario: empleado de ChibchaWeb con un rol.
+
+| Columna | Tipo | Nulo | Por defecto | Restricciones | Regla | Descripción |
+|---|---|---|---|---|---|---|
+| `id` | integer | No |  | PK<br>FK → usuario ON DELETE RESTRICT |  | Mismo id del usuario (herencia por tabla de clase). |
+| `documento` | character varying(20) | No |  | UNIQUE |  | Documento de identidad del empleado; único. |
+| `id_rol` | integer | No |  | FK → rol ON DELETE RESTRICT |  | Rol del empleado, que define sus operaciones. |
+
+### cuenta_acceso
+
+Vínculo 1:1 entre un usuario y su identidad en el proveedor externo de autenticación.
+
+| Columna | Tipo | Nulo | Por defecto | Restricciones | Regla | Descripción |
+|---|---|---|---|---|---|---|
+| `id` | integer | No | `nextval('cuenta_acceso_id_seq')` | PK |  | Identificador de la cuenta. |
+| `id_titular` | integer | No |  | UNIQUE<br>FK → usuario ON DELETE RESTRICT |  | Usuario dueño de la cuenta; único (una cuenta por usuario). |
+| `identificador_externo` | character varying(255) | No |  |  |  | Identificador del usuario en el proveedor (sub); único junto con el proveedor. |
+| `proveedor` | character varying(50) | No |  |  |  | Proveedor de identidad, por ejemplo google. |
+| `fecha_vinculacion` | timestamp without time zone | No | `CURRENT_TIMESTAMP` |  |  | Fecha y hora en que se vinculó la cuenta. |
+| `ultimo_acceso` | timestamp without time zone | Sí |  |  |  | Fecha y hora del último inicio de sesión. |
+
+Restricciones de tabla: `cuenta_acceso_proveedor_identificador_externo_key` UNIQUE (proveedor, identificador_externo)
+
+### direccion
+
+Dirección postal. Cada cliente tiene una de residencia y otra de facturación.
+
+| Columna | Tipo | Nulo | Por defecto | Restricciones | Regla | Descripción |
+|---|---|---|---|---|---|---|
+| `id` | integer | No | `nextval('direccion_id_seq')` | PK |  | Identificador de la dirección. |
+| `linea` | character varying(150) | No |  |  |  | Calle, número y complemento. |
+| `ciudad` | character varying(80) | No |  |  |  | Ciudad. |
+| `codigo_postal` | character varying(10) | No |  |  |  | Código postal. |
+| `pais` | character varying(60) | No |  |  |  | País. |
+
+### medio_pago
+
+Medio de pago del cliente. Superclase de tarjeta_credito (herencia por tabla de clase).
+
+| Columna | Tipo | Nulo | Por defecto | Restricciones | Regla | Descripción |
+|---|---|---|---|---|---|---|
+| `id` | integer | No | `nextval('medio_pago_id_seq')` | PK |  | Identificador del medio de pago; lo comparte tarjeta_credito. |
+| `tipo` | character varying(15) | No |  | CHECK (tipo = 'TARJETA') |  | Discriminador de la herencia; hoy solo TARJETA. |
+
+### tarjeta_credito
+
+Subclase de medio_pago: tarjeta de crédito con el número cifrado (RNF-02). El código de seguridad no se guarda.
+
+| Columna | Tipo | Nulo | Por defecto | Restricciones | Regla | Descripción |
+|---|---|---|---|---|---|---|
+| `id` | integer | No |  | PK<br>FK → medio_pago ON DELETE RESTRICT |  | Mismo id del medio de pago (herencia por tabla de clase). |
+| `numero_cifrado` | text | No |  |  | RNF-02 | Número cifrado con pgcrypto: base64(pgp_sym_encrypt(numero, clave, 'cipher-algo=aes256')) (RNF-02). |
+| `algoritmo_cifrado` | character varying(20) | No |  |  |  | Algoritmo con que se cifró el número, por ejemplo AES-256. |
+| `ultimos_digitos` | character(4) | No |  | CHECK (ultimos_digitos ~ '^[0-9]{4}$') |  | Últimos 4 dígitos en claro, para mostrar la tarjeta enmascarada. |
+| `vencimiento` | date | No |  |  | RN-12 | Fecha de vencimiento; no se registran pagos posteriores a ella (RN-12). |
+| `id_franquicia` | integer | No |  | FK → franquicia ON DELETE RESTRICT | RN-07 | Franquicia de la tarjeta (RN-07). |
+
+### cliente
+
+Subclase de usuario: cliente que contrata hosting.
+
+| Columna | Tipo | Nulo | Por defecto | Restricciones | Regla | Descripción |
+|---|---|---|---|---|---|---|
+| `id` | integer | No |  | PK<br>FK → usuario ON DELETE RESTRICT |  | Mismo id del usuario (herencia por tabla de clase). |
+| `id_residencia` | integer | No |  | UNIQUE<br>FK → direccion ON DELETE RESTRICT |  | Dirección de residencia (composición 1:1); distinta de la de facturación. |
+| `id_facturacion` | integer | No |  | UNIQUE<br>FK → direccion ON DELETE RESTRICT |  | Dirección de facturación (composición 1:1); distinta de la de residencia. |
+| `id_medio_pago` | integer | No |  | UNIQUE<br>FK → medio_pago ON DELETE RESTRICT |  | Medio de pago del cliente (composición 1:1). |
+| `id_distribuidor` | integer | Sí |  | FK → distribuidor ON DELETE RESTRICT | RN-11 | Distribuidor que lo refirió (opcional). Es la base de las comisiones (RN-11). |
+
+Restricciones de tabla: `cliente_check` CHECK (id_residencia <> id_facturacion)
+Índices adicionales: `idx_cliente_distribuidor` (id_distribuidor)
+
+### sitio_web
+
+Sitio web alojado en ChibchaWeb.
+
+| Columna | Tipo | Nulo | Por defecto | Restricciones | Regla | Descripción |
+|---|---|---|---|---|---|---|
+| `id` | integer | No | `nextval('sitio_web_id_seq')` | PK |  | Identificador del sitio. |
+| `subdominio` | character varying(120) | No |  | UNIQUE |  | Subdominio completo asignado, <sitio>.chibchaweb.co; único y en minúsculas. |
+| `dominio_propio` | character varying(255) | Sí |  | UNIQUE |  | Dominio propio del cliente (opcional); único. |
+| `plataforma` | character varying(10) | No |  | CHECK (plataforma IN ('WINDOWS', 'UNIX')) | RN-04 | Plataforma del servidor: WINDOWS o UNIX (RN-04). |
+
+### suscripcion
+
+Contrato de hosting de un cliente para un sitio, con su paquete y su plan (RN-08).
+
+| Columna | Tipo | Nulo | Por defecto | Restricciones | Regla | Descripción |
+|---|---|---|---|---|---|---|
+| `id` | integer | No | `nextval('suscripcion_id_seq')` | PK |  | Identificador de la suscripción. |
+| `id_titular` | integer | No |  | FK → cliente ON DELETE RESTRICT | RN-08 | Cliente titular de la suscripción (RN-08). |
+| `id_sitio` | integer | No |  | UNIQUE<br>FK → sitio_web ON DELETE RESTRICT | RN-08 | Sitio contratado; único: un sitio tiene una sola suscripción (RN-08). |
+| `id_paquete` | integer | No |  | FK → paquete_hosting ON DELETE RESTRICT |  | Paquete de hosting contratado. |
+| `id_plan` | integer | No |  | FK → plan_pago ON DELETE RESTRICT |  | Plan de pago contratado. |
+| `fecha_inicio` | date | No |  |  |  | Fecha de inicio de la suscripción. |
+| `fecha_corte` | date | No |  |  |  | Próxima fecha de cobro; no puede ser anterior a fecha_inicio. |
+| `activa` | boolean | No | `true` |  | RN-05 | Baja lógica: falso si se canceló o no se pudo renovar (RN-05). |
+
+Restricciones de tabla: `suscripcion_check` CHECK (fecha_corte >= fecha_inicio)
+Índices adicionales: `idx_suscripcion_corte` (fecha_corte) WHERE activa
+
+### comision
+
+Comisión mensual de un distribuidor; una por distribuidor y mes (RN-09). Categoría y porcentaje los asigna el trigger RN-11.
+
+| Columna | Tipo | Nulo | Por defecto | Restricciones | Regla | Descripción |
+|---|---|---|---|---|---|---|
+| `id` | integer | No | `nextval('comision_id_seq')` | PK |  | Identificador de la comisión. |
+| `id_beneficiario` | integer | No |  | FK → distribuidor ON DELETE RESTRICT |  | Distribuidor que recibe la comisión. |
+| `fecha_inicio` | date | No |  | CHECK (EXTRACT(day FROM fecha_inicio) = 1) | RN-09 | Primer día del mes liquidado (RN-09). |
+| `fecha_fin` | date | No |  |  |  | Último día del mes liquidado. |
+| `clientes_referidos` | integer | No |  | CHECK (clientes_referidos >= 0) | RN-11 | Clientes activos referidos por el distribuidor al liquidar (trigger RN-11). |
+| `nombre_categoria` | character varying(20) | No |  | CHECK (nombre_categoria IN ('BASICO', 'PREMIUM')) | RN-11 | BASICO o PREMIUM, según las suscripciones activas de sus referidos (trigger RN-11). |
+| `porcentaje` | numeric(4,2) | No |  | CHECK ((porcentaje >= 0) AND (porcentaje <= 1)) | RN-11 | Porcentaje de comisión como fracción: 0.10 BASICO o 0.15 PREMIUM (trigger RN-11). |
+
+Restricciones de tabla: `comision_check` CHECK (fecha_fin >= fecha_inicio); `comision_id_beneficiario_fecha_inicio_key` UNIQUE (id_beneficiario, fecha_inicio)
+Triggers: `trg_categoria_comision` → `fn_categoria_comision()`
+
+### pago
+
+Cobro de un periodo de una suscripción, exitoso o fallido. Es la tabla de mayor movimiento.
+
+| Columna | Tipo | Nulo | Por defecto | Restricciones | Regla | Descripción |
+|---|---|---|---|---|---|---|
+| `id` | integer | No | `nextval('pago_id_seq')` | PK |  | Identificador del pago. |
+| `id_suscripcion` | integer | No |  | FK → suscripcion ON DELETE RESTRICT |  | Suscripción cobrada. |
+| `monto` | numeric(10,2) | No |  | CHECK (monto > 0) |  | Monto en USD: round(tarifa_mensual × meses × (1 − descuento), 2); mayor que cero. |
+| `fecha` | timestamp without time zone | No | `CURRENT_TIMESTAMP` |  | RN-12 | Fecha y hora del cobro; no puede ser posterior al vencimiento de la tarjeta (RN-12). |
+| `estado` | character varying(10) | No |  | CHECK (estado IN ('EXITOSO', 'FALLIDO')) |  | Resultado del cobro: EXITOSO o FALLIDO. |
+| `referencia_franquicia` | character varying(100) | Sí |  |  |  | Autorización de la franquicia; solo en pagos EXITOSO. |
+| `comisionado` | boolean | No | `false` |  |  | Verdadero cuando el pago ya se incluyó en una comisión. |
+| `id_comision` | integer | Sí |  | FK → comision ON DELETE RESTRICT |  | Comisión que incluyó el pago; solo en pagos EXITOSO y comisionados. |
+
+Restricciones de tabla: `pago_check` CHECK ((id_comision IS NULL) OR ((estado = 'EXITOSO') AND comisionado)); `pago_check1` CHECK ((estado = 'EXITOSO') OR (referencia_franquicia IS NULL))
+Índices adicionales: `idx_pago_suscripcion_estado` (id_suscripcion, estado)
+Triggers: `trg_validar_tarjeta_pago` → `fn_validar_tarjeta_pago()`
+
+### cheque
+
+Cheque con que se paga una comisión (RF-10); uno por comisión.
+
+| Columna | Tipo | Nulo | Por defecto | Restricciones | Regla | Descripción |
+|---|---|---|---|---|---|---|
+| `id` | integer | No | `nextval('cheque_id_seq')` | PK |  | Identificador del cheque. |
+| `id_comision` | integer | No |  | UNIQUE<br>FK → comision ON DELETE RESTRICT |  | Comisión pagada; única (un cheque por comisión). |
+| `numero` | character varying(30) | No |  | UNIQUE |  | Número del cheque; único. |
+| `beneficiario` | character varying(120) | No |  |  |  | Nombre del distribuidor a cuyo nombre se gira. |
+| `monto` | numeric(12,2) | No |  | CHECK (monto > 0) |  | Monto en USD: round(base × porcentaje, 2) de la comisión; mayor que cero. |
+| `fecha_emision` | date | No |  |  |  | Fecha de emisión del cheque. |
+
+### ticket
+
+Novedad o problema reportado por un usuario (RF-12). Nivel y estado solo cambian con un movimiento (RN-14).
+
+| Columna | Tipo | Nulo | Por defecto | Restricciones | Regla | Descripción |
+|---|---|---|---|---|---|---|
+| `id` | integer | No | `nextval('ticket_id_seq')` | PK |  | Identificador del ticket. |
+| `id_reportante` | integer | No |  | FK → usuario ON DELETE RESTRICT |  | Usuario (cliente o empleado) que reportó el ticket. |
+| `id_sitio_afectado` | integer | Sí |  | FK → sitio_web ON DELETE RESTRICT |  | Sitio afectado (opcional). |
+| `id_nivel_actual` | integer | No |  | FK → nivel_servicio ON DELETE RESTRICT | RN-13, RN-14 | Nivel de servicio actual; lo actualiza el trigger RN-14 y nunca baja (RN-13). |
+| `descripcion` | text | No |  |  |  | Descripción del problema. |
+| `fecha_creacion` | timestamp without time zone | No | `CURRENT_TIMESTAMP` |  | RF-13 | Fecha y hora de creación; ordena la bandeja (RF-13). |
+| `categoria` | character varying(15) | No |  | CHECK (categoria IN ('RENDIMIENTO', 'CORREO', 'BASE_DATOS', 'DOMINIO', 'OTRA')) |  | RENDIMIENTO, CORREO, BASE_DATOS, DOMINIO u OTRA. |
+| `estado` | character varying(10) | No | `'ABIERTO'` | CHECK (estado IN ('ABIERTO', 'ESCALADO', 'RESUELTO')) | RN-14 | ABIERTO, ESCALADO o RESUELTO; lo actualiza el trigger RN-14. |
+Índices adicionales: `idx_ticket_estado` (estado); `idx_ticket_fecha` (fecha_creacion)
+
+### movimiento_ticket
+
+Historial de atención de un ticket: cada escalamiento o resolución (RF-14, RF-15).
+
+| Columna | Tipo | Nulo | Por defecto | Restricciones | Regla | Descripción |
+|---|---|---|---|---|---|---|
+| `id` | integer | No | `nextval('movimiento_ticket_id_seq')` | PK |  | Identificador del movimiento. |
+| `id_ticket` | integer | No |  | FK → ticket ON DELETE RESTRICT |  | Ticket al que pertenece el movimiento. |
+| `id_responsable` | integer | No |  | FK → empleado ON DELETE RESTRICT |  | Empleado que registró el movimiento. |
+| `id_nivel_resultante` | integer | No |  | FK → nivel_servicio ON DELETE RESTRICT | RN-13 | Nivel en que queda el ticket; no puede ser menor que el actual (RN-13). |
+| `fecha` | timestamp without time zone | No | `CURRENT_TIMESTAMP` |  |  | Fecha y hora del movimiento. |
+| `observacion` | text | Sí |  |  |  | Motivo del escalamiento o solución aplicada. |
+| `estado_resultante` | character varying(10) | No |  | CHECK (estado_resultante IN ('ABIERTO', 'ESCALADO', 'RESUELTO')) |  | Estado en que queda el ticket: ABIERTO, ESCALADO o RESUELTO. |
+Triggers: `trg_actualizar_ticket` → `fn_actualizar_ticket()`; `trg_validar_nivel_ticket` → `fn_validar_nivel_ticket()`
+
+<!-- Fin de la parte generada -->
+
+## 2. Procedimientos, funciones de trigger y roles
+
+Todos están en `database/03_procedimientos_triggers.sql` y `database/05_roles.sql`. Los errores de negocio se lanzan con `RAISE EXCEPTION` (SQLSTATE `P0001`) y un mensaje en español. Todos corren como `SECURITY INVOKER`.
+
+### 2.1 Procedimientos almacenados
+
+| Procedimiento | Parámetros | Requerimiento | Qué hace | Tablas que escribe | Bloqueos |
+|---|---|---|---|---|---|
+| `pr_contratar_hosting` | `p_cliente INTEGER, p_subdominio VARCHAR, p_plataforma VARCHAR, p_paquete INTEGER, p_plan INTEGER, p_referencia VARCHAR` | RF-07 | Valida cliente activo, tarjeta vigente, paquete, plan, plataforma y subdominio libre; crea el sitio, la suscripción (`fecha_corte = hoy + meses`) y el primer pago `EXITOSO`. `p_referencia` NULL = cobro rechazado: aborta todo. | `sitio_web`, `suscripcion`, `pago` | `FOR UPDATE OF cliente` |
+| `pr_registrar_renovacion` | `p_suscripcion INTEGER, p_referencia VARCHAR, p_fecha DATE DEFAULT current_date, INOUT p_resultado VARCHAR` | RF-08 | Cobra una suscripción cuyo corte llegó. Devuelve `EXITOSO` (pago y corte + meses), `FALLIDO` (pago fallido y suscripción inactiva) o `TARJETA_VENCIDA` (sin pago y suscripción inactiva). | `pago`, `suscripcion` | `FOR UPDATE OF suscripcion` |
+| `pr_calcular_comisiones` | `p_mes DATE` (día 1 del mes) | RF-09 | Valida que el mes terminó y que no está liquidado; por cada distribuidor activo con pagos exitosos sin comisionar en el mes, inserta la comisión (el trigger RN-11 pone categoría y porcentaje) y marca los pagos. | `comision`, `pago` | `FOR UPDATE` de distribuidores activos (en orden de id) y de sus pagos del mes |
+| `pr_escalar_ticket` | `p_ticket INTEGER, p_empleado INTEGER, p_motivo TEXT` | RF-14 | Valida motivo, empleado activo de Soporte, ticket no resuelto y que no esté en el último nivel; inserta un `movimiento_ticket` `ESCALADO` al nivel siguiente (los triggers RN-13 y RN-14 hacen el resto). | `movimiento_ticket` (y `ticket` vía trigger) | `FOR UPDATE OF ticket` |
+
+La fórmula del monto de un periodo, `round(tarifa_mensual × meses × (1 − descuento), 2)`, está repetida en `pr_contratar_hosting` y `pr_registrar_renovacion`. T05 la lleva a `fn_monto_periodo`.
+
+### 2.2 Triggers
+
+| Trigger | Momento y evento | Tabla | Función | Regla | Qué hace |
+|---|---|---|---|---|---|
+| `trg_categoria_comision` | `BEFORE INSERT`, por fila | `comision` | `fn_categoria_comision()` | RN-11 | Cuenta las suscripciones activas y los clientes activos referidos por el distribuidor. Pone `PREMIUM` y `0.15` si las suscripciones activas pasan de 100; si no, `BASICO` y `0.10`. Sobrescribe lo que venga en el `INSERT`. |
+| `trg_validar_tarjeta_pago` | `BEFORE INSERT`, por fila | `pago` | `fn_validar_tarjeta_pago()` | RN-12 | Rechaza el pago si su fecha es posterior al vencimiento de la tarjeta del titular de la suscripción. |
+| `trg_validar_nivel_ticket` | `BEFORE INSERT`, por fila | `movimiento_ticket` | `fn_validar_nivel_ticket()` | RN-13 | Rechaza el movimiento si el nivel resultante tiene un `orden` menor que el nivel actual del ticket. |
+| `trg_actualizar_ticket` | `AFTER INSERT`, por fila | `movimiento_ticket` | `fn_actualizar_ticket()` | RN-14 | Copia `id_nivel_resultante` y `estado_resultante` del movimiento a `ticket.id_nivel_actual` y `ticket.estado`. |
+
+### 2.3 Índices que no vienen de una PK o un UNIQUE
+
+| Índice | Tabla y columnas | Para qué |
+|---|---|---|
+| `idx_suscripcion_corte` | `suscripcion (fecha_corte) WHERE activa` (parcial) | Buscar las suscripciones activas que vencen (RF-08). |
+| `idx_pago_suscripcion_estado` | `pago (id_suscripcion, estado)` | Pagos de una suscripción por estado. |
+| `idx_ticket_estado` | `ticket (estado)` | Tickets abiertos o escalados. |
+| `idx_ticket_fecha` | `ticket (fecha_creacion)` | Orden de la bandeja y tickets del día. |
+| `idx_cliente_distribuidor` | `cliente (id_distribuidor)` | Referidos de un distribuidor (RN-11, RF-09). |
+| `idx_usuario_nombre` | `usuario (lower(nombre))` (de expresión) | Búsqueda por nombre sin distinguir mayúsculas (RF-06). |
+
+### 2.4 Roles (RNF-03)
+
+Los cinco son roles de grupo `NOLOGIN` creados por `05_roles.sql`. Parten de `REVOKE ALL ... FROM PUBLIC` y todos leen los catálogos.
+
+| Rol | Actor | Permisos principales | Procedimiento que puede ejecutar |
+|---|---|---|---|
+| `rol_cliente` | Cliente | `SELECT, INSERT, UPDATE` en `usuario`, `cliente`, `direccion`, `medio_pago`, `tarjeta_credito`, `cuenta_acceso`; `SELECT, INSERT` en `sitio_web`, `suscripcion`, `pago`, `ticket`; `SELECT` en `distribuidor`, `movimiento_ticket` | `pr_contratar_hosting` |
+| `rol_distribuidor` | Distribuidor | `SELECT` en `usuario`, `distribuidor`, `cliente`, `suscripcion`, `comision`, `pago`, `cheque` | — |
+| `rol_administrativo` | Empleado administrativo | `SELECT, INSERT, UPDATE` en `usuario`, `empleado`, `distribuidor`, `cuenta_acceso`; `SELECT, INSERT` en `comision`, `cheque`; `SELECT, UPDATE` en `pago`; `SELECT` en `cliente`, `direccion`, `sitio_web`, `suscripcion` | `pr_calcular_comisiones` |
+| `rol_soporte` | Empleado de soporte | `SELECT, UPDATE` en `ticket`; `SELECT, INSERT` en `movimiento_ticket`; `SELECT` en `usuario`, `empleado`, `sitio_web`. **Nada** sobre `tarjeta_credito` ni `pago`. | `pr_escalar_ticket` |
+| `rol_tareas` | Tarea programada | `SELECT` en `cliente`, `tarjeta_credito`; `SELECT, UPDATE` en `suscripcion`; `SELECT, INSERT` en `pago` | `pr_registrar_renovacion` |
+
+T07 cambia esta tabla (RLS, permisos por columna y usuarios con `LOGIN`).
+
+## 3. Matriz regla → objeto de BD
+
+Los enunciados de RN-01…RN-14 están resumidos a partir de lo que hacen los scripts y de los comentarios `-- RN-xx`; el texto oficial es el de la Entrega 1. La columna "Prueba" indica el caso de `database/04_pruebas.sql` que la ejercita, si existe.
+
+### 3.1 Reglas de negocio
+
+| Regla | Enunciado (resumen) | Tipo de objeto | Objeto(s) de BD | Prueba en `04_pruebas.sql` | Pendiente |
+|---|---|---|---|---|---|
+| RN-01 | El correo de un usuario es único en todo el sistema. | UNIQUE | `usuario_correo_key` en `usuario.correo` | Sí (INSERT con correo repetido, debe fallar) | — |
+| RN-02 | Todo distribuidor tiene un código de referido, obligatorio y único. | NOT NULL + UNIQUE | `distribuidor.codigo NOT NULL`, `distribuidor_codigo_key` | Sí (código NULL, debe fallar) | — |
+| RN-03 | Solo existen los paquetes Chibcha-Platino, Chibcha-Plata y Chibcha-Oro. | CHECK + UNIQUE | `paquete_hosting_nombre_check`, `paquete_hosting_nombre_key` | No | T03 |
+| RN-04 | La plataforma de un sitio es WINDOWS o UNIX. | CHECK | `sitio_web_plataforma_check`; además `pr_contratar_hosting` valida y normaliza la plataforma | Sí (plataforma LINUX, debe fallar) | — |
+| RN-05 | Una suscripción nace activa y su baja es lógica (`activa = false`), nunca se borra. | DEFAULT + FK RESTRICT + procedimiento | `suscripcion.activa DEFAULT TRUE`; FK `ON DELETE RESTRICT` hacia `suscripcion` desde `pago`; `pr_registrar_renovacion` la inactiva si el cobro falla o la tarjeta venció | No | T02 (trigger `BEFORE DELETE` que rechace el borrado) |
+| RN-06 | Los planes de pago duran 1, 3, 6 o 12 meses. | CHECK | `plan_pago_meses_check` | No | T03 |
+| RN-07 | Las franquicias aceptadas son VISA, MASTERCARD y DINERS. | CHECK + UNIQUE + FK | `franquicia_nombre_check`, `franquicia_nombre_key`, FK `tarjeta_credito.id_franquicia` | No | T03 |
+| RN-08 | Cada suscripción pertenece a un cliente y a un solo sitio; un sitio tiene una sola suscripción; no se borra un cliente con suscripciones. | FK + UNIQUE | FK `suscripcion.id_titular` → `cliente` `ON DELETE RESTRICT`; `suscripcion_id_sitio_key` | Sí (DELETE de un cliente con suscripciones, debe fallar) | — |
+| RN-09 | La comisión es mensual: empieza el día 1 y hay una sola por distribuidor y mes; solo se liquida un mes terminado. | CHECK + UNIQUE + procedimiento | `comision_fecha_inicio_check` (día 1), `comision_check` (`fecha_fin >= fecha_inicio`), `comision_id_beneficiario_fecha_inicio_key`; `pr_calcular_comisiones` valida el mes y que no esté liquidado | Sí (cálculo de octubre y repetición) | — |
+| RN-10 | Hay tres niveles de servicio (orden 1 a 3) y cada ticket y movimiento apunta a uno. | CHECK + UNIQUE + FK | `nivel_servicio_orden_check`, `nivel_servicio_orden_key`, FK `ticket.id_nivel_actual` y `movimiento_ticket.id_nivel_resultante` | No | T03 |
+| RN-11 | La categoría y el porcentaje de la comisión se calculan solos: PREMIUM (15 %) si los referidos suman más de 100 suscripciones activas, BASICO (10 %) si no. | Trigger | `trg_categoria_comision` → `fn_categoria_comision()` (`BEFORE INSERT ON comision`); CHECK `comision_nombre_categoria_check` y `comision_porcentaje_check` | Parcial: solo la rama BASICO | T04 (datos para PREMIUM) y T03 |
+| RN-12 | No se registra un pago con una tarjeta vencida antes de la fecha del pago. | Trigger | `trg_validar_tarjeta_pago` → `fn_validar_tarjeta_pago()` (`BEFORE INSERT ON pago`); `pr_contratar_hosting` y `pr_registrar_renovacion` lo comprueban antes | Sí (renovación con tarjeta vencida, debe fallar) | — |
+| RN-13 | El nivel de un ticket solo sube; nunca baja. | Trigger | `trg_validar_nivel_ticket` → `fn_validar_nivel_ticket()` (`BEFORE INSERT ON movimiento_ticket`) | Sí (bajar del nivel 2 al 1, debe fallar) | T02 (también para un `UPDATE` directo de `ticket`) |
+| RN-14 | Cada movimiento de un ticket actualiza su nivel y su estado; nunca se hace `UPDATE` directo de nivel o estado. | Trigger | `trg_actualizar_ticket` → `fn_actualizar_ticket()` (`AFTER INSERT ON movimiento_ticket`) | Sí (escalamiento del ticket) | T02 (hoy nada impide un `UPDATE ticket SET estado ...` a mano) |
+
+### 3.2 Requerimientos funcionales con lógica en la BD
+
+| Requerimiento | Objeto(s) de BD | Rol que lo ejecuta |
+|---|---|---|
+| RF-07 Contratar hosting | `pr_contratar_hosting`; triggers RN-12 | `rol_cliente` |
+| RF-08 Cobrar renovaciones | `pr_registrar_renovacion`; índice `idx_suscripcion_corte`; trigger RN-12 | `rol_tareas` |
+| RF-09 Calcular comisiones | `pr_calcular_comisiones`; trigger RN-11; índice `idx_cliente_distribuidor` | `rol_administrativo` |
+| RF-10 Registrar cheque | tabla `cheque` (`cheque_id_comision_key`, `cheque_numero_key`, `cheque_monto_check`) | `rol_administrativo` |
+| RF-11 Comisiones del distribuidor | tablas `comision` y `cheque` | `rol_distribuidor` |
+| RF-12 Registrar ticket | tabla `ticket` (`ticket_categoria_check`, `estado DEFAULT 'ABIERTO'`) | `rol_cliente` (y empleados) |
+| RF-13 Bandeja por nivel | índices `idx_ticket_estado` e `idx_ticket_fecha` | `rol_soporte` |
+| RF-14 Escalar ticket | `pr_escalar_ticket`; triggers RN-13 y RN-14 | `rol_soporte` |
+| RF-15 Resolver ticket | `INSERT` en `movimiento_ticket` con `estado_resultante = 'RESUELTO'`; trigger RN-14 | `rol_soporte` |
+
+### 3.3 Requerimientos no funcionales
+
+| Requerimiento | Objeto(s) de BD | Pendiente |
+|---|---|---|
+| RNF-01 Integridad referencial | Todas las FK, con `ON DELETE RESTRICT`; CHECK de coherencia (`cliente_check`, `suscripcion_check`, `pago_check`, `pago_check1`) | — |
+| RNF-02 Tarjeta cifrada | Extensión `pgcrypto`; `tarjeta_credito.numero_cifrado` (`base64(pgp_sym_encrypt(…, 'cipher-algo=aes256'))`), `algoritmo_cifrado`, `ultimos_digitos_check`; sin columna para el código de seguridad | T08 (rotación de clave, CHECK del algoritmo) |
+| RNF-03 Mínimo privilegio | Roles `rol_cliente`, `rol_distribuidor`, `rol_administrativo`, `rol_soporte`, `rol_tareas` y sus `GRANT` (`05_roles.sql`) | T07 (RLS, permisos por columna, usuarios con LOGIN) |
+
+### 3.4 Reglas que agregan otras tareas
+
+Cuando T02 agregue sus triggers (ticket blindado, bajas lógicas, `fecha_modificacion`, validación del cheque y pagos comisionados), se agregan aquí como RN-15 en adelante, con el mismo formato de la tabla 3.1.

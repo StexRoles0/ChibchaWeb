@@ -1,0 +1,3 @@
+# Finales de línea LF en los scripts, también en Windows (core.autocrlf no los cambia)
+*.sql text eol=lf
+*.sh  text eol=lf

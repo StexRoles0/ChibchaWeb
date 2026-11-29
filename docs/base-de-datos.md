@@ -1,34 +1,84 @@
 # Base de datos
 
-- **Motor:** PostgreSQL 16. El DDL completo (24 tablas, 7 índices y los catálogos) está en `docs/schema.sql`, que es el modelo ER-PER-01 del documento. Los datos de desarrollo están en `docs/seed_dev.sql`.
-- **Docker:** los dos archivos se montan en `/docker-entrypoint-initdb.d/` como `01_schema.sql` y `02_seed.sql`.
-- **Django no crea ni migra el esquema.** Los modelos ORM de `chibchaweb/persistencia/modelos_orm.py` llevan `managed = False` y `db_table` explícito, y solo los usan los mapeadores. En las pruebas, un fixture de sesión (`conftest.py`) aplica `schema.sql` + `seed_dev.sql` a la BD de pruebas (`--no-migrations`).
+Base de datos de ChibchaWeb para el proyecto de Bases de Datos Avanzadas (rama `base-datos`). El detalle de cada tabla y columna, y qué objeto implementa cada regla, está en el [diccionario de datos](bd/diccionario-datos.md). Las reglas que cambian respecto al prototipo de FIS están en [`bd/adaptacion-bd.md`](bd/adaptacion-bd.md).
 
-## Patrones de mapeo (de DC-PER-01)
+## Motor y scripts
+
+- **Motor:** PostgreSQL 16, con la extensión `pgcrypto`.
+- **Fuente de verdad del esquema:** la carpeta `database/`. Los archivos de `docs/historico/` son del prototipo de FIS y ya no se usan.
+
+| Script | Contenido | ¿Se puede repetir? |
+|---|---|---|
+| `00_reset.sql` | Aplica `01`, `02`, `03` y `05` en orden con `\ir` (psql). Vuelve a crear la BD desde cero. | Sí |
+| `01_create.sql` | Extensión `pgcrypto`, 21 tablas, PK, FK, UNIQUE, CHECK, 6 índices y los `COMMENT ON` del diccionario. Empieza con `DROP TABLE ... CASCADE`. | Sí (borra los datos) |
+| `02_datos.sql` | Datos de prueba con fecha de referencia 2026-11-02: 19 usuarios (distribuidores 1–5, empleados 6–11, clientes 12–19), 10 suscripciones, 26 pagos y tarjetas cifradas. | Solo después de `01` |
+| `03_procedimientos_triggers.sql` | 4 funciones de trigger (RN-11 a RN-14) y 4 procedimientos (`pr_contratar_hosting`, `pr_registrar_renovacion`, `pr_calcular_comisiones`, `pr_escalar_ticket`). | Sí (`CREATE OR REPLACE`) |
+| `04_pruebas.sql` | Pruebas manuales de restricciones, procedimientos y triggers. Se corre sentencia por sentencia; las marcadas "DEBE FALLAR" fallan a propósito. | No (cambia datos) |
+| `05_roles.sql` | 5 roles `NOLOGIN` (`rol_cliente`, `rol_distribuidor`, `rol_administrativo`, `rol_soporte`, `rol_tareas`) y sus `GRANT` (RNF-03). | Sí |
+| `generar_diccionario.sql` | Consulta de solo lectura que genera la sección 1 del diccionario de datos desde el catálogo. | Sí |
+
+Orden de aplicación: `01` → `02` → `03` → `05`. Los `.sql` van en UTF-8 con finales de línea LF (`.gitattributes`).
+
+## Cómo levantar y reiniciar la BD
+
+```bash
+# Desde cero (borra el volumen datos_bd y vuelve a ejecutar los scripts)
+docker compose down -v
+docker compose up -d db
+
+# Reiniciar los datos sin borrar el volumen
+docker compose exec db psql -U chibcha -d chibchaweb -f /database/00_reset.sql
+
+# Conexión desde el equipo (psql, DBeaver, pgAdmin)
+psql -h localhost -p 5433 -U chibcha -d chibchaweb      # clave: chibcha123
+```
+
+El servicio `db` de `docker-compose.yml` monta `01`, `02`, `03` y `05` en `/docker-entrypoint-initdb.d/`, que PostgreSQL ejecuta **solo cuando el volumen está vacío**. Por eso un cambio en los scripts no se ve hasta que se reinicia la BD con alguno de los dos primeros comandos. La carpeta `database/` completa también queda montada en `/database`.
+
+> `docker compose down -v` borra **todos** los volúmenes del proyecto, también `node_modules_front`. Si solo se quiere reiniciar la BD, es mejor usar `00_reset.sql`.
+
+## Modelo relacional
+
+| Área | Tablas |
+|---|---|
+| Catálogos | `rol`, `rol_operacion`, `franquicia`, `paquete_hosting`, `plan_pago`, `nivel_servicio` |
+| Cuentas y perfiles | `usuario`, `distribuidor`, `empleado`, `cuenta_acceso`, `direccion`, `medio_pago`, `tarjeta_credito`, `cliente` |
+| Hospedaje | `sitio_web`, `suscripcion` |
+| Facturación y comisiones | `comision`, `pago`, `cheque` |
+| Soporte técnico | `ticket`, `movimiento_ticket` |
+
+Las tablas `solicitud_dominio`, `proceso_migracion` y `entrada_log` del prototipo de FIS **no existen** en esta BD.
+
+## Patrones de mapeo relacional
 
 | Patrón | Dónde |
 |---|---|
-| Identity Field | `id SERIAL` en cada tabla raíz y `_id` en el objeto del dominio |
-| Class Table Inheritance | `usuario` → `cliente` / `empleado` / `distribuidor` (discriminador `usuario.tipo`); `medio_pago` → `tarjeta_credito` (`medio_pago.tipo = 'TARJETA'`) |
-| Foreign Key Mapping | 1:N con FK en el hijo; 1:1 de composición con FK `UNIQUE` (`cliente.id_residencia`, `suscripcion.id_sitio`, `cheque.id_comision`, `cuenta_acceso.id_titular`) |
-| Dependent Mapping | `Rol.operaciones` → `rol_operacion` (lo lee `MapeadorCatalogo.buscarRol`) |
-| Enumeraciones | `VARCHAR` + `CHECK` con los literales exactos |
-| Bajas | lógicas (`usuario.activo`, `suscripcion.activa`), sin `ON DELETE CASCADE` |
+| Llave primaria sustituta | `id SERIAL` en cada tabla raíz. `rol_operacion` usa una PK compuesta `(id_rol, operacion)`. |
+| Herencia por tabla de clase | `usuario` → `cliente` / `empleado` / `distribuidor` (discriminador `usuario.tipo`); `medio_pago` → `tarjeta_credito` (discriminador `medio_pago.tipo = 'TARJETA'`). La subclase usa como PK y FK el mismo `id` de la superclase. |
+| Relación 1:N | FK en el hijo, por ejemplo `suscripcion.id_titular`, `pago.id_suscripcion`, `movimiento_ticket.id_ticket`. |
+| Relación 1:1 (composición) | FK con `UNIQUE`: `cliente.id_residencia`, `cliente.id_facturacion`, `cliente.id_medio_pago`, `suscripcion.id_sitio`, `cheque.id_comision`, `cuenta_acceso.id_titular`. |
+| Valor dependiente | `rol_operacion` guarda las operaciones de cada rol. |
+| Enumeraciones | `VARCHAR` con `CHECK ... IN (...)` y los literales exactos (`plataforma`, `estado`, `categoria`, ...). Los catálogos con valores fijados por las reglas (franquicias, paquetes, planes y niveles) son tablas con `CHECK`. |
+| Bajas lógicas | `usuario.activo` y `suscripcion.activa`. Ninguna FK tiene `ON DELETE CASCADE`: todas son `ON DELETE RESTRICT`. |
+| Reglas en la BD | `CHECK` de RN-01 a RN-10, triggers de RN-11 a RN-14 y procedimientos de RF-07, RF-08, RF-09 y RF-14. Los errores de negocio se lanzan con `RAISE EXCEPTION` (SQLSTATE `P0001`) y un mensaje en español. |
 
-## Qué tablas toca cada mapeador
+## Tarjeta de crédito (RNF-02)
 
-| Mapeador (implementa) | Agregado | Tablas |
-|---|---|---|
-| `MapeadorUsuario` (`RepositorioUsuario`) | Usuario y subtipos, CuentaAcceso, Direccion, MedioPago/TarjetaCredito | usuario, cliente, empleado, distribuidor, cuenta_acceso, direccion, medio_pago, tarjeta_credito |
-| `MapeadorSuscripcion` (`RepositorioSuscripcion`) | Suscripcion, SitioWeb, Pago | suscripcion, sitio_web, pago |
-| `MapeadorComision` (`RepositorioComision`) | Comision, Cheque (marca `pago.id_comision`) | comision, cheque, pago (solo actualiza) |
-| `MapeadorSolicitudDominio` (`RepositorioSolicitudDominio`) | SolicitudDominio | solicitud_dominio |
-| `MapeadorTicket` (`RepositorioTicket`) | Ticket, MovimientoTicket | ticket, movimiento_ticket |
-| `MapeadorMigracion` (`RepositorioMigracion`) | ProcesoMigracion, EntradaLog | proceso_migracion, entrada_log |
-| `MapeadorCatalogo` (`RepositorioCatalogo`) | catálogos (solo lectura) | paquete_hosting, plan_pago, franquicia, rol, rol_operacion, nivel_servicio |
+- El número se cifra en la BD con `pgcrypto`:
+  - escritura: `encode(pgp_sym_encrypt(<numero>, <clave>, 'cipher-algo=aes256'), 'base64')` en `tarjeta_credito.numero_cifrado`, con `algoritmo_cifrado = 'AES-256'` y `ultimos_digitos` con los 4 últimos;
+  - lectura: `pgp_sym_decrypt(decode(numero_cifrado, 'base64'), <clave>)`.
+- La clave de desarrollo es la variable `CLAVE_PGP` (por defecto `chibcha-demo-2026`). No se guarda en la BD.
+- El código de seguridad **no tiene columna**: solo se usa para validar el cobro y nunca se guarda.
 
-Para cargar un agregado no se hacen consultas N+1: se usan `select_related`/`prefetch_related` sobre los modelos ORM o SQL con `JOIN`. Las referencias a **otros agregados** (por ejemplo `Ticket.reportante`) se cargan por id con el repositorio que les corresponde, o como un objeto reducido, según diga el mapeador. No se cargan grafos completos.
+## Seguridad (RNF-03)
 
-## Tarjeta
+`05_roles.sql` parte de `REVOKE ALL ... FROM PUBLIC` y da a cada rol solo las tablas y procedimientos de su actor. Se comprueba desde psql:
 
-`tarjeta_credito.numero_cifrado` guarda `base64(cifrado)` hecho con el algoritmo activo del `GestorContingencia`; `algoritmo_cifrado` guarda su nombre; `ultimos_digitos` los 4 últimos. Para leer, el mapeador descifra con el algoritmo que dice la fila. La clave sale de `settings.CLAVE_CIFRADO` (variable de entorno, 32 bytes en base64).
+```sql
+SET ROLE rol_soporte;
+SELECT * FROM ticket;            -- funciona
+SELECT * FROM tarjeta_credito;   -- ERROR: permission denied
+RESET ROLE;
+```
+
+La matriz de permisos por rol está en el [diccionario de datos](bd/diccionario-datos.md#24-roles-rnf-03).

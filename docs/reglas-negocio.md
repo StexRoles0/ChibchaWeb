@@ -2,7 +2,7 @@
 
 Todas estas reglas se implementan **en el dominio**, con pruebas unitarias. El código RN-xx sirve para citarlas en las pruebas y en los commits.
 
-## Catálogos (datos fijos, `docs/schema.sql`)
+## Catálogos (datos fijos, `database/02_datos.sql`)
 
 | Paquete | Tarifa mensual (USD) |
 |---|---|
