@@ -228,34 +228,45 @@ CREATE POLICY pol_cliente_acceso ON cliente
         )
     );
 
--- 3. DIRECCION
+-- 3. DIRECCION (Alineada con cliente.id_residencia / id_facturacion)
 CREATE POLICY pol_direccion_acceso ON direccion
     FOR ALL
     USING (
         pg_has_role(current_user, 'rol_administrativo', 'member')
         OR (
             pg_has_role(current_user, 'rol_cliente', 'member')
-            AND id_cliente = nullif(current_setting('chibcha.id_usuario', true), '')::integer
+            AND EXISTS (
+                SELECT 1 FROM cliente c
+                WHERE (c.id_residencia = direccion.id OR c.id_facturacion = direccion.id)
+                  AND c.id = nullif(current_setting('chibcha.id_usuario', true), '')::integer
+            )
         )
     )
     WITH CHECK (
         pg_has_role(current_user, 'rol_cliente', 'member')
-        AND id_cliente = nullif(current_setting('chibcha.id_usuario', true), '')::integer
     );
 
--- 4. MEDIO_PAGO
+-- 4. MEDIO_PAGO (Alineada con cliente.id_medio_pago)
 CREATE POLICY pol_medio_pago_acceso ON medio_pago
     FOR ALL
     USING (
         pg_has_role(current_user, 'rol_cliente', 'member')
-        AND id_cliente = nullif(current_setting('chibcha.id_usuario', true), '')::integer
+        AND EXISTS (
+            SELECT 1 FROM cliente c
+            WHERE c.id_medio_pago = medio_pago.id
+              AND c.id = nullif(current_setting('chibcha.id_usuario', true), '')::integer
+        )
     )
     WITH CHECK (
         pg_has_role(current_user, 'rol_cliente', 'member')
-        AND id_cliente = nullif(current_setting('chibcha.id_usuario', true), '')::integer
+        AND EXISTS (
+            SELECT 1 FROM cliente c
+            WHERE c.id_medio_pago = medio_pago.id
+              AND c.id = nullif(current_setting('chibcha.id_usuario', true), '')::integer
+        )
     );
 
--- 5. TARJETA_CREDITO
+-- 5. TARJETA_CREDITO (Alineada uniendo medio_pago y cliente)
 CREATE POLICY pol_tarjeta_credito_acceso ON tarjeta_credito
     FOR ALL
     USING (
@@ -263,40 +274,40 @@ CREATE POLICY pol_tarjeta_credito_acceso ON tarjeta_credito
         OR (
             pg_has_role(current_user, 'rol_cliente', 'member')
             AND EXISTS (
-                SELECT 1 FROM medio_pago mp
-                WHERE mp.id = tarjeta_credito.id
-                  AND mp.id_cliente = nullif(current_setting('chibcha.id_usuario', true), '')::integer
+                SELECT 1 FROM cliente c
+                WHERE c.id_medio_pago = tarjeta_credito.id
+                  AND c.id = nullif(current_setting('chibcha.id_usuario', true), '')::integer
             )
         )
     )
     WITH CHECK (
         pg_has_role(current_user, 'rol_cliente', 'member')
         AND EXISTS (
-            SELECT 1 FROM medio_pago mp
-            WHERE mp.id = tarjeta_credito.id
-              AND mp.id_cliente = nullif(current_setting('chibcha.id_usuario', true), '')::integer
+            SELECT 1 FROM cliente c
+            WHERE c.id_medio_pago = tarjeta_credito.id
+              AND c.id = nullif(current_setting('chibcha.id_usuario', true), '')::integer
         )
     );
 
--- 6. CUENTA_ACCESO
+-- 6. CUENTA_ACCESO (Usa id_titular según la tabla cuenta_acceso)
 CREATE POLICY pol_cuenta_acceso_acceso ON cuenta_acceso
     FOR ALL
     USING (
         pg_has_role(current_user, 'rol_administrativo', 'member')
         OR (
             pg_has_role(current_user, 'rol_cliente', 'member')
-            AND id_usuario = nullif(current_setting('chibcha.id_usuario', true), '')::integer
+            AND id_titular = nullif(current_setting('chibcha.id_usuario', true), '')::integer
         )
     )
     WITH CHECK (
         pg_has_role(current_user, 'rol_administrativo', 'member')
         OR (
             pg_has_role(current_user, 'rol_cliente', 'member')
-            AND id_usuario = nullif(current_setting('chibcha.id_usuario', true), '')::integer
+            AND id_titular = nullif(current_setting('chibcha.id_usuario', true), '')::integer
         )
     );
 
--- 7. SITIO_WEB
+-- 7. SITIO_WEB (Validado a través de suscripcion.id_titular)
 CREATE POLICY pol_sitio_web_acceso ON sitio_web
     FOR ALL
     USING (
@@ -304,7 +315,11 @@ CREATE POLICY pol_sitio_web_acceso ON sitio_web
         OR pg_has_role(current_user, 'rol_soporte', 'member')
         OR (
             pg_has_role(current_user, 'rol_cliente', 'member')
-            AND id_cliente = nullif(current_setting('chibcha.id_usuario', true), '')::integer
+            AND EXISTS (
+                SELECT 1 FROM suscripcion s
+                WHERE s.id_sitio = sitio_web.id
+                  AND s.id_titular = nullif(current_setting('chibcha.id_usuario', true), '')::integer
+            )
         )
     );
 
