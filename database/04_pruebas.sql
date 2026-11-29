@@ -2,6 +2,7 @@
 -- ChibchaWeb DB · Bases de Datos Avanzadas · Entrega 2
 -- 04_pruebas.sql — pruebas de los componentes 2.3 y 2.4
 -- Se ejecuta sentencia por sentencia, después de 01, 02 y 03.
+-- La batería automática y reproducible es pruebas.sql (se corre con probar.sh).
 -- Las sentencias marcadas "DEBE FALLAR" fallan a propósito.
 -- =====================================================================
 
@@ -18,6 +19,7 @@ INSERT INTO pago (id_suscripcion, monto, estado)
 VALUES (99, 10.00, 'FALLIDO');
 
 -- RN-08 · FOREIGN KEY con ON DELETE RESTRICT — DEBE FALLAR: el cliente tiene suscripciones
+-- (desde T02 lo rechaza primero el trigger de bajas lógicas RN-16)
 DELETE FROM cliente WHERE id = 12;
 
 -- RN-01 · UNIQUE — DEBE FALLAR: el correo ya pertenece a otro usuario

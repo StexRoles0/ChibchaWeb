@@ -13,6 +13,13 @@
 --   RN-12  trg_validar_tarjeta_pago   BEFORE INSERT ON pago
 --   RN-13  trg_validar_nivel_ticket   BEFORE INSERT ON movimiento_ticket
 --   RN-14  trg_actualizar_ticket      AFTER  INSERT ON movimiento_ticket
+-- Triggers de integridad (T02):
+--   RN-15  trg_proteger_ticket        BEFORE UPDATE OF id_nivel_actual, estado ON ticket
+--   RN-16  trg_baja_logica_*          BEFORE DELETE ON usuario, cliente, empleado,
+--                                     distribuidor y suscripcion
+--   RN-17  trg_fecha_modificacion     BEFORE UPDATE ON usuario
+--   RN-18  trg_validar_cheque         BEFORE INSERT OR UPDATE ON cheque
+--   RN-19  trg_proteger_pago_comisionado  BEFORE UPDATE OR DELETE ON pago
 -- =====================================================================
 
 -- =====================================================================
@@ -108,19 +115,169 @@ CREATE OR REPLACE TRIGGER trg_validar_nivel_ticket
 
 -- RN-14 · Todo movimiento registrado de un ticket actualiza automáticamente
 -- su nivel y su estado actuales (efecto sobre otra tabla).
+-- La marca de sesión chibcha.movimiento_ticket le indica a trg_proteger_ticket
+-- (RN-15) que el cambio viene de un movimiento; se borra apenas termina el UPDATE.
 CREATE OR REPLACE FUNCTION fn_actualizar_ticket()
 RETURNS TRIGGER LANGUAGE plpgsql AS $$
 BEGIN
+    PERFORM set_config('chibcha.movimiento_ticket', NEW.id::text, true);
     UPDATE ticket
        SET id_nivel_actual = NEW.id_nivel_resultante,
            estado          = NEW.estado_resultante
      WHERE id = NEW.id_ticket;
+    PERFORM set_config('chibcha.movimiento_ticket', '', true);
     RETURN NEW;
 END; $$;
 
 CREATE OR REPLACE TRIGGER trg_actualizar_ticket
     AFTER INSERT ON movimiento_ticket
     FOR EACH ROW EXECUTE FUNCTION fn_actualizar_ticket();
+
+-- =====================================================================
+-- TRIGGERS DE INTEGRIDAD (T02)
+-- =====================================================================
+
+-- RN-15 · El nivel y el estado de un ticket solo cambian al registrar un
+-- movimiento (RN-14). Un UPDATE directo de esas columnas se rechaza.
+CREATE OR REPLACE FUNCTION fn_proteger_ticket()
+RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    IF (NEW.id_nivel_actual IS DISTINCT FROM OLD.id_nivel_actual
+        OR NEW.estado IS DISTINCT FROM OLD.estado)
+       AND coalesce(current_setting('chibcha.movimiento_ticket', true), '') = '' THEN
+        RAISE EXCEPTION 'El nivel y el estado del ticket % solo cambian registrando un movimiento en movimiento_ticket',
+            OLD.id;
+    END IF;
+    RETURN NEW;
+END; $$;
+
+CREATE OR REPLACE TRIGGER trg_proteger_ticket
+    BEFORE UPDATE OF id_nivel_actual, estado ON ticket
+    FOR EACH ROW EXECUTE FUNCTION fn_proteger_ticket();
+
+-- RN-16 · Las bajas son lógicas: no se borran usuarios (ni sus perfiles de
+-- cliente, empleado o distribuidor) ni suscripciones.
+CREATE OR REPLACE FUNCTION fn_impedir_borrado()
+RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_TABLE_NAME = 'suscripcion' THEN
+        RAISE EXCEPTION 'No se puede borrar la suscripción %: las bajas son lógicas, use activa = false', OLD.id;
+    END IF;
+    RAISE EXCEPTION 'No se puede borrar el registro % de %: las bajas son lógicas, use usuario.activo = false',
+        OLD.id, TG_TABLE_NAME;
+END; $$;
+
+CREATE OR REPLACE TRIGGER trg_baja_logica_usuario
+    BEFORE DELETE ON usuario
+    FOR EACH ROW EXECUTE FUNCTION fn_impedir_borrado();
+
+CREATE OR REPLACE TRIGGER trg_baja_logica_cliente
+    BEFORE DELETE ON cliente
+    FOR EACH ROW EXECUTE FUNCTION fn_impedir_borrado();
+
+CREATE OR REPLACE TRIGGER trg_baja_logica_empleado
+    BEFORE DELETE ON empleado
+    FOR EACH ROW EXECUTE FUNCTION fn_impedir_borrado();
+
+CREATE OR REPLACE TRIGGER trg_baja_logica_distribuidor
+    BEFORE DELETE ON distribuidor
+    FOR EACH ROW EXECUTE FUNCTION fn_impedir_borrado();
+
+CREATE OR REPLACE TRIGGER trg_baja_logica_suscripcion
+    BEFORE DELETE ON suscripcion
+    FOR EACH ROW EXECUTE FUNCTION fn_impedir_borrado();
+
+-- RN-17 · usuario.fecha_modificacion se actualiza cuando cambia la fila. Si la
+-- sentencia ya trae un valor nuevo para la columna, se respeta. Se usa la hora
+-- real (clock_timestamp, en la zona de la sesión, igual que el DEFAULT) y nunca
+-- queda antes de fecha_registro.
+CREATE OR REPLACE FUNCTION fn_fecha_modificacion()
+RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.fecha_modificacion IS NOT DISTINCT FROM OLD.fecha_modificacion
+       AND NEW IS DISTINCT FROM OLD THEN
+        NEW.fecha_modificacion := greatest(clock_timestamp()::timestamp, NEW.fecha_registro);
+    END IF;
+    RETURN NEW;
+END; $$;
+
+CREATE OR REPLACE TRIGGER trg_fecha_modificacion
+    BEFORE UPDATE ON usuario
+    FOR EACH ROW EXECUTE FUNCTION fn_fecha_modificacion();
+
+-- RN-18 · El cheque de una comisión (RF-10) se emite después de que termina el
+-- mes liquidado, por el monto exacto de la comisión, round(base × porcentaje, 2),
+-- donde la base es la suma de los pagos con ese id_comision, y a nombre del
+-- distribuidor.
+CREATE OR REPLACE FUNCTION fn_validar_cheque()
+RETURNS TRIGGER LANGUAGE plpgsql AS $$
+DECLARE
+    v_fin         DATE;
+    v_porcentaje  NUMERIC(4,2);
+    v_nombre      VARCHAR(120);
+    v_monto       NUMERIC(12,2);
+BEGIN
+    SELECT c.fecha_fin, c.porcentaje, u.nombre
+      INTO v_fin, v_porcentaje, v_nombre
+      FROM comision c
+      JOIN usuario u ON u.id = c.id_beneficiario
+     WHERE c.id = NEW.id_comision;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'La comisión % no existe', NEW.id_comision;
+    END IF;
+
+    IF NEW.fecha_emision < v_fin THEN
+        RAISE EXCEPTION 'El cheque de la comisión % no puede emitirse el %: el periodo liquidado termina el %',
+            NEW.id_comision, NEW.fecha_emision, v_fin;
+    END IF;
+
+    SELECT round(coalesce(sum(p.monto), 0) * v_porcentaje, 2) INTO v_monto
+      FROM pago p
+     WHERE p.id_comision = NEW.id_comision;
+    IF NEW.monto <> v_monto THEN
+        RAISE EXCEPTION 'El monto del cheque de la comisión % debe ser % USD (se recibió %)',
+            NEW.id_comision, v_monto, NEW.monto;
+    END IF;
+
+    IF NEW.beneficiario <> v_nombre THEN
+        RAISE EXCEPTION 'El cheque de la comisión % debe girarse a nombre de % (se recibió %)',
+            NEW.id_comision, v_nombre, NEW.beneficiario;
+    END IF;
+    RETURN NEW;
+END; $$;
+
+CREATE OR REPLACE TRIGGER trg_validar_cheque
+    BEFORE INSERT OR UPDATE ON cheque
+    FOR EACH ROW EXECUTE FUNCTION fn_validar_cheque();
+
+-- RN-19 · Un pago que ya entró en una comisión no cambia: no se modifican su
+-- monto, estado, suscripción ni su comisión, y no se borra.
+CREATE OR REPLACE FUNCTION fn_proteger_pago_comisionado()
+RETURNS TRIGGER LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        IF OLD.id_comision IS NOT NULL THEN
+            RAISE EXCEPTION 'No se puede borrar el pago %: ya está incluido en la comisión %',
+                OLD.id, OLD.id_comision;
+        END IF;
+        RETURN OLD;
+    END IF;
+
+    IF OLD.id_comision IS NOT NULL
+       AND (NEW.monto          IS DISTINCT FROM OLD.monto
+         OR NEW.estado         IS DISTINCT FROM OLD.estado
+         OR NEW.id_suscripcion IS DISTINCT FROM OLD.id_suscripcion
+         OR NEW.id_comision    IS DISTINCT FROM OLD.id_comision
+         OR NEW.comisionado    IS DISTINCT FROM OLD.comisionado) THEN
+        RAISE EXCEPTION 'El pago % ya está incluido en la comisión %: no se puede cambiar su monto, estado, suscripción ni comisión',
+            OLD.id, OLD.id_comision;
+    END IF;
+    RETURN NEW;
+END; $$;
+
+CREATE OR REPLACE TRIGGER trg_proteger_pago_comisionado
+    BEFORE UPDATE OR DELETE ON pago
+    FOR EACH ROW EXECUTE FUNCTION fn_proteger_pago_comisionado();
 
 -- =====================================================================
 -- PROCEDIMIENTOS ALMACENADOS

@@ -12,8 +12,10 @@ Base de datos de ChibchaWeb para el proyecto de Bases de Datos Avanzadas (rama `
 | `00_reset.sql` | Aplica `01`, `02`, `03` y `05` en orden con `\ir` (psql). Vuelve a crear la BD desde cero. | Sí |
 | `01_create.sql` | Extensión `pgcrypto`, 21 tablas, PK, FK, UNIQUE, CHECK, 6 índices y los `COMMENT ON` del diccionario. Empieza con `DROP TABLE ... CASCADE`. | Sí (borra los datos) |
 | `02_datos.sql` | Datos de prueba con fecha de referencia 2026-11-02: 19 usuarios (distribuidores 1–5, empleados 6–11, clientes 12–19), 10 suscripciones, 26 pagos y tarjetas cifradas. | Solo después de `01` |
-| `03_procedimientos_triggers.sql` | 4 funciones de trigger (RN-11 a RN-14) y 4 procedimientos (`pr_contratar_hosting`, `pr_registrar_renovacion`, `pr_calcular_comisiones`, `pr_escalar_ticket`). | Sí (`CREATE OR REPLACE`) |
-| `04_pruebas.sql` | Pruebas manuales de restricciones, procedimientos y triggers. Se corre sentencia por sentencia; las marcadas "DEBE FALLAR" fallan a propósito. | No (cambia datos) |
+| `03_procedimientos_triggers.sql` | 9 funciones de trigger (RN-11 a RN-19, 13 triggers) y 4 procedimientos (`pr_contratar_hosting`, `pr_registrar_renovacion`, `pr_calcular_comisiones`, `pr_escalar_ticket`). | Sí (`CREATE OR REPLACE`) |
+| `04_pruebas.sql` | Demostración manual de restricciones, procedimientos y triggers. Se corre sentencia por sentencia; las marcadas "DEBE FALLAR" fallan a propósito. | No (cambia datos) |
+| `pruebas.sql` | Batería automática: cada caso corre en una subtransacción que se deshace y al final muestra cuántos pasaron y cuántos fallaron. | Sí (no deja cambios) |
+| `probar.sh` | Crea una BD temporal, aplica `00_reset.sql`, corre `pruebas.sql` y borra la BD. Sale con error si falla algún caso. | Sí |
 | `05_roles.sql` | 5 roles `NOLOGIN` (`rol_cliente`, `rol_distribuidor`, `rol_administrativo`, `rol_soporte`, `rol_tareas`) y sus `GRANT` (RNF-03). | Sí |
 | `generar_diccionario.sql` | Consulta de solo lectura que genera la sección 1 del diccionario de datos desde el catálogo. | Sí |
 
@@ -25,6 +27,9 @@ Orden de aplicación: `01` → `02` → `03` → `05`. Los `.sql` van en UTF-8 c
 # Desde cero (borra el volumen datos_bd y vuelve a ejecutar los scripts)
 docker compose down -v
 docker compose up -d db
+
+# Pruebas automáticas (en una BD temporal; no toca chibchaweb)
+docker compose exec db bash /database/probar.sh
 
 # Reiniciar los datos sin borrar el volumen
 docker compose exec db psql -U chibcha -d chibchaweb -f /database/00_reset.sql
@@ -60,7 +65,7 @@ Las tablas `solicitud_dominio`, `proceso_migracion` y `entrada_log` del prototip
 | Valor dependiente | `rol_operacion` guarda las operaciones de cada rol. |
 | Enumeraciones | `VARCHAR` con `CHECK ... IN (...)` y los literales exactos (`plataforma`, `estado`, `categoria`, ...). Los catálogos con valores fijados por las reglas (franquicias, paquetes, planes y niveles) son tablas con `CHECK`. |
 | Bajas lógicas | `usuario.activo` y `suscripcion.activa`. Ninguna FK tiene `ON DELETE CASCADE`: todas son `ON DELETE RESTRICT`. |
-| Reglas en la BD | `CHECK` de RN-01 a RN-10, triggers de RN-11 a RN-14 y procedimientos de RF-07, RF-08, RF-09 y RF-14. Los errores de negocio se lanzan con `RAISE EXCEPTION` (SQLSTATE `P0001`) y un mensaje en español. |
+| Reglas en la BD | `CHECK` de RN-01 a RN-10, triggers de RN-11 a RN-19 y procedimientos de RF-07, RF-08, RF-09 y RF-14. Los errores de negocio se lanzan con `RAISE EXCEPTION` (SQLSTATE `P0001`) y un mensaje en español. |
 
 ## Tarjeta de crédito (RNF-02)
 
