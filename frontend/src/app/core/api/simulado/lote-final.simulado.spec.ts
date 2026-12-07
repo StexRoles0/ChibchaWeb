@@ -5,7 +5,6 @@ import { firstValueFrom, Observable } from 'rxjs';
 import { erroresInterceptor } from '../../interceptores';
 import { camposDeDetalle, filasDe, valoresDe } from '../../resultados';
 import { ConsultasApi } from '../consultas.api';
-import { ContingenciaApi } from '../contingencia.api';
 import { DominiosApi } from '../dominios.api';
 import { MigracionApi } from '../migracion.api';
 import { SoporteApi } from '../soporte.api';
@@ -271,38 +270,3 @@ describe('modo simulado · migración (CU-MIG-01, dos fases)', () => {
   });
 });
 
-describe('modo simulado · contingencia (RT04)', () => {
-  let api: ContingenciaApi;
-  beforeEach(() => {
-    preparar('admin');
-    api = TestBed.inject(ContingenciaApi);
-  });
-
-  it('acepta los cuatro algoritmos; otro es exito=false', async () => {
-    for (const n of ['AES', 'ChaCha20', 'Camellia', 'Twofish'] as const) {
-      const r = await w(api.cambiarAlgoritmoCifrado(n));
-      expect(r.exito).toBe(true);
-      expect(r.mensaje).toContain(n);
-    }
-    const otro = await w(api.cambiarAlgoritmoCifrado('DES' as never));
-    expect(otro.exito).toBe(false);
-  });
-
-  it('sincronizar dice cuántos eventos reinsertó y vacía el respaldo; con la base caída no lo vacía (RN-37)', async () => {
-    const r = await w(api.sincronizarRespaldo());
-    expect(r).toMatchObject({ exito: true });
-    expect(r.mensaje).toContain('3 eventos');
-    expect((await w(api.sincronizarRespaldo())).mensaje).toContain('No había eventos');
-
-    localStorage.setItem('chibchaweb.simulado.falla', 'contingencia');
-    const caida = await w(api.sincronizarRespaldo());
-    expect(caida.exito).toBe(false);
-  });
-
-  it('solo con GESTIONAR_CONTINGENCIA (403 para gestión)', async () => {
-    TestBed.resetTestingModule();
-    preparar('gestion');
-    api = TestBed.inject(ContingenciaApi);
-    expect((await falla(w(api.sincronizarRespaldo()))).estado).toBe(403);
-  });
-});

@@ -7,6 +7,8 @@ Construye el gestor de contingencia (uno por proceso), los mapeadores, los adapt
 from __future__ import annotations
 
 import base64
+import logging
+import secrets
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -27,7 +29,6 @@ from chibchaweb.adaptadores.simulados import (
     ValidadorMedioPagoSimulado,
 )
 from chibchaweb.dominio.dominios_web import ConstructorXML
-from chibchaweb.dominio.errores import ValidacionError
 from chibchaweb.dominio.integraciones import (
     FuenteLegada,
     Notificador,
@@ -94,6 +95,8 @@ from chibchaweb.servicio.interfaces import (
 )
 
 _SUFIJO_DESCUBRIMIENTO = "/.well-known/openid-configuration"
+_CABECERA_RESPALDO = "#ALGORITMO "  # primera línea del archivo; la define GestorContingencia
+_registro = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -136,12 +139,42 @@ def construir_algoritmos() -> tuple[AlgoritmoCifrado, ...]:
     return (CifradoAES(clave), CifradoChaCha20(clave), CifradoCamellia(clave), CifradoTwofish(clave))
 
 
+def _algoritmo_de_la_cabecera(algoritmos: tuple[AlgoritmoCifrado, ...], medio: ArchivoPlano) -> AlgoritmoCifrado | None:
+    """Algoritmo con que está cifrado el respaldo (``#ALGORITMO <nombre>``, D-22 (4)); ``None`` si no hay pendientes."""
+    try:
+        lineas = medio.leer_pendientes()
+    except OSError:  # archivo ilegible: el respaldo no se podría usar de todos modos
+        _registro.warning("No se pudo leer el archivo de respaldo al arrancar; se escoge un algoritmo al azar")
+        return None
+    if len(lineas) < 2 or not lineas[0].startswith(_CABECERA_RESPALDO):
+        return None
+    nombre = lineas[0][len(_CABECERA_RESPALDO) :].strip().lower()
+    return next((a for a in algoritmos if a.nombre().lower() == nombre), None)
+
+
 def construir_gestor(algoritmos: tuple[AlgoritmoCifrado, ...]) -> GestorContingencia:
-    """Un solo gestor por proceso: solo el algoritmo activo (``ALGORITMO_CIFRADO``) y el archivo plano."""
-    activo = next((a for a in algoritmos if a.nombre().lower() == settings.ALGORITMO_CIFRADO.lower()), None)
-    if activo is None:
-        raise ValidacionError("algoritmo", f"ALGORITMO_CIFRADO desconocido: {settings.ALGORITMO_CIFRADO!r}")
-    return GestorContingencia(activo, ArchivoPlano(settings.RUTA_RESPALDO))
+    """Un solo gestor por proceso (D-26 (2)).
+
+    Con pendientes en el archivo arranca con el algoritmo de su cabecera; si no, con uno al azar.
+    """
+    medio = ArchivoPlano(settings.RUTA_RESPALDO)
+    activo = _algoritmo_de_la_cabecera(algoritmos, medio) or secrets.choice(algoritmos)
+    return GestorContingencia(activo, medio)
+
+
+def rotar_algoritmo() -> None:
+    """Después de cada evento respaldado (D-26 (2)): escoge al azar otro algoritmo y lo activa.
+
+    Pasa por ``ServicioContingencia.cambiar_algoritmo_cifrado``, que vuelve a cifrar los pendientes. Si no se puede,
+    el respaldo y el algoritmo activo quedan como estaban y se sigue con el mismo.
+    """
+    c = contenedor()
+    otros = [a.nombre() for a in c.algoritmos if a.nombre() != c.gestor.algoritmo.nombre()]
+    if not otros:
+        return
+    resultado = c.servicio_contingencia.cambiar_algoritmo_cifrado(secrets.choice(otros))
+    if not resultado.exito:
+        _registro.warning("No se rotó el algoritmo de cifrado: %s", resultado.mensaje)
 
 
 def _construir_adaptadores() -> tuple[

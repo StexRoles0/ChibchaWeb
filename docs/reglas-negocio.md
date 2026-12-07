@@ -88,5 +88,6 @@ Franquicias: **VISA, MASTERCARD, DINERS** (patrón en `franquicia.patron_numero`
 
 ## Contingencia
 
-- **RN-36** Algoritmos: **AES** (AES-256-GCM), **ChaCha20** (ChaCha20-Poly1305), **Camellia** (Camellia-256-CBC + HMAC-SHA256), **Twofish** (Twofish-256-CTR + HMAC-SHA256). El gestor guarda solo el activo; `cambiarAlgoritmo(nuevo)` vuelve a cifrar los pendientes con el nuevo y devuelve `False` si no pudo.
+- **RN-36** Algoritmos: **AES** (AES-256-GCM), **ChaCha20** (ChaCha20-Poly1305), **Camellia** (Camellia-256-CBC + HMAC-SHA256), **Twofish** (Twofish-256-CTR + HMAC-SHA256). El gestor guarda solo el activo; `cambiarAlgoritmo(nuevo)` vuelve a cifrar los pendientes con el nuevo y devuelve `False` si no pudo. El sistema escoge el algoritmo **en memoria y al azar después de cada evento respaldado**; al arrancar, si el archivo tiene pendientes, adopta el algoritmo con que están cifrados (D-26).
+- **RN-38** La sincronización es **automática**: cada minuto, si hay pendientes, se llama `sincronizarRespaldo()`; con la BD caída se reintenta en el siguiente ciclo (D-26).
 - **RN-37** La sincronización reinserta los eventos en orden. Si uno falla, se detiene, informa cuántos alcanzó y **no** limpia el medio.

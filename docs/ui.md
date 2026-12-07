@@ -26,7 +26,7 @@ Los mockups (1280×800) están en `docs/ui/mockups/`. Son la referencia visual: 
 | M-17 | `M17_bandeja.png` | `/soporte/bandeja`, `/soporte/tickets/:id` | `operacion('ATENDER_TICKETS')` | SOP-02/03 |
 | M-18 | `M18_inicio_admin.png` | `/admin` | `operacion('MIGRAR_DATOS')` | — |
 | M-19 | `M19_migracion.png` | `/admin/migracion` | ídem | MIG-01 |
-| M-20 | `M20_contingencia.png` | `/admin/contingencia` | `operacion('GESTIONAR_CONTINGENCIA')` | RT04 |
+| ~~M-20~~ | `M20_contingencia.png` | — (retirada, D-26) | — | RT04 es automático |
 
 La confirmación de baja (EMP-04, DIS-04) es un **diálogo modal**, no una ruta. Cobro y liquidación no tienen pantalla (los dispara el programador de tareas).
 
@@ -36,7 +36,7 @@ La confirmación de baja (EMP-04, DIS-04) es un **diálogo modal**, no una ruta.
 - **Cliente (menú lateral):** Inicio · Mi perfil · Dominios · Soporte · Cerrar sesión.
 - **Gestión:** Inicio · Empleados · Distribuidores · Reportar novedad · Cerrar sesión.
 - **Soporte:** Bandeja de tickets · Reportar novedad · Cerrar sesión.
-- **Administrador:** Inicio · Consultas · Migración · Contingencia · Reportar novedad · Cerrar sesión.
+- **Administrador:** Inicio · Consultas · Migración · Reportar novedad · Cerrar sesión.
 - **Registro:** M-02 → M-03 → M-04, con *Volver* en cada paso. Los datos se guardan en un `RegistroStore` (signal) hasta *Crear cuenta*. *Cancelar registro* → `POST /auth/logout` → M-01.
 
 ## Comportamientos que hay que respetar
@@ -52,7 +52,7 @@ La confirmación de baja (EMP-04, DIS-04) es un **diálogo modal**, no una ruta.
 - **M-16:** selector de tipo (Clientes / Empleados / Distribuidores), listado con búsqueda local y panel de detalle al seleccionar.
 - **M-17:** fecha (por defecto hoy) y lista de tickets. Al seleccionar uno se abre el detalle (`/consultas/TICKET/{id}`) con los movimientos, la observación (obligatoria) y los botones *Marcar resuelto* / *Escalar de nivel*. *Escalar* se deshabilita si el nivel es el último o si el ticket ya está resuelto; si el backend responde `exito=false`, se muestra el `mensaje`.
 - **M-19:** *Ejecutar simulación* → muestra el log (`/migraciones/{id}/log`). *Ejecutar migración real* solo se habilita con un proceso `SIMULADA`; al terminar muestra el reporte final o el log de errores si se revirtió. El log se muestra en una tabla con el nivel en color (INFO verde, ADVERTENCIA oro, ERROR rojo).
-- **M-20:** radio con los 4 algoritmos y *Aplicar* (texto: al cambiar, los registros pendientes se vuelven a cifrar con el nuevo algoritmo), y *Sincronizar respaldo* (sin tabla de pendientes: P-01 → D-18).
+- **M-20:** retirada (D-26). La contingencia la maneja el sistema; el usuario solo ve el aviso del 202.
 - **202 / `enContingencia=true`:** aviso oro: "Solicitud recibida; se confirmará en breve." **503:** "Servicio no disponible, intenta más tarde."
 - **401:** el interceptor manda a `/acceso`. **403:** página "No tienes permiso".
 

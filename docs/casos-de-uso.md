@@ -37,7 +37,7 @@ Actores: **Usuario** (abstracto: cualquier persona autenticada), **Cliente**, **
 | RT | Qué | Dónde |
 |---|---|---|
 | RT01–RT03 | Calidad, nombrado y patrones (capas, Strategy ×2, Adapter, Builder, Factory Method; además Service Layer + DTO, Data Mapper + Layer Supertype + Repository) | `revisor-arquitectura`, `lint-imports` |
-| RT04 | Contingencia: respaldo cifrado en archivo plano con algoritmo seleccionable y sincronización | `ServicioContingencia` (`cambiarAlgoritmoCifrado`, `sincronizarRespaldo`), `GestorContingencia`, `Mapeador.respaldar`, M-20 |
+| RT04 | Contingencia: respaldo cifrado en archivo plano con algoritmo escogido al azar por el sistema y sincronización automática (D-26) | `ServicioContingencia` (`cambiarAlgoritmoCifrado`, `sincronizarRespaldo`), `GestorContingencia`, `Mapeador.respaldar` (sin pantalla) |
 
 ---
 
@@ -112,4 +112,6 @@ Actores: **Usuario** (abstracto: cualquier persona autenticada), **Cliente**, **
 - **Cancelar:** `cancelarMigracion(idProceso)` → `CANCELADA`.
 
 ### RT04 Contingencia
-- M-20: algoritmo + *Aplicar* → `cambiarAlgoritmoCifrado(nombre)` (vuelve a cifrar los pendientes). *Sincronizar respaldo* → `sincronizarRespaldo()` (RN-37).
+- **Actor:** el sistema; no hay pantalla ni intervención del administrador (D-26).
+- **FP:** una escritura falla porque la BD no responde → `Mapeador.respaldar` → `GestorContingencia.respaldar` cifra el evento con el algoritmo activo y lo escribe en `ArchivoPlano`; el actor recibe 202 *solicitud recibida*. Después de cada evento respaldado el sistema escoge en memoria otro algoritmo al azar → `cambiarAlgoritmoCifrado(nombre)` (el gestor vuelve a cifrar los pendientes con él).
+- **Sincronización automática:** cada minuto, si hay pendientes, el backend llama `sincronizarRespaldo()`. Si la BD sigue caída no hace nada y lo intenta en el siguiente ciclo; si responde, reinserta en orden y vacía el respaldo (RN-37).

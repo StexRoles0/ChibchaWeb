@@ -24,7 +24,7 @@ def exigir_sin_pendientes() -> None:
     """RT04: mientras haya eventos pendientes en el respaldo la tarea no corre.
 
     Un cobro o una liquidación respaldados todavía no están en la BD; si la tarea corriera de nuevo se repetirían.
-    Hay que sincronizar antes (``POST /contingencia/sincronizacion``).
+    Hay que esperar a que el backend los sincronice (automático, cada minuto, D-26).
     """
     pendientes = ejecutar(contenedor().gestor.recuperar_pendientes)
     if pendientes:

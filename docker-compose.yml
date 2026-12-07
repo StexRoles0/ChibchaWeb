@@ -7,7 +7,6 @@ x-entorno-backend: &entorno-backend
   DJANGO_DEBUG: ${DJANGO_DEBUG:-True}
   DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,backend  # fijo: el proxy del frontend llega con Host backend:8000
   CLAVE_CIFRADO: ${CLAVE_CIFRADO:-ZGV2LWNsYXZlLWNpZnJhZG8tMzItYnl0ZXMtMDAwMDA=}
-  ALGORITMO_CIFRADO: ${ALGORITMO_CIFRADO:-AES}
   RUTA_RESPALDO: ${RUTA_RESPALDO:-/app/respaldo/respaldo.log}
   SIMULAR_EXTERNOS: ${SIMULAR_EXTERNOS:-true}
   OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}

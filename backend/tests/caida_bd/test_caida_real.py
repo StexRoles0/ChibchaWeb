@@ -7,7 +7,8 @@ guardar (el servicio ya leyó lo que necesitaba). Con la BD completamente caída
 from unittest import mock
 
 from config.contenedor import contenedor
-from tests.web.conftest import BASE, assert_error, cliente_en_sesion, empleado_en_sesion
+from config.sincronizacion import ejecutar_ciclo
+from tests.web.conftest import BASE, assert_error, cliente_en_sesion
 
 
 def test_con_la_bd_cortada_la_lectura_es_503_y_el_comando_se_niega(bd):
@@ -18,9 +19,8 @@ def test_con_la_bd_cortada_la_lectura_es_503_y_el_comando_se_niega(bd):
     assert cliente.get(f"{BASE}/clientes/me").status_code == 200
 
 
-def test_escritura_respaldada_responde_202_y_se_sincroniza_al_volver(bd):
+def test_escritura_respaldada_responde_202_y_se_sincroniza_sola_al_volver(bd):
     cliente = cliente_en_sesion("respaldo@correo.co", sitio="respaldo")
-    admin = empleado_en_sesion("admin@chibchaweb.co")
     ticket = {"categoria": "OTRA", "descripcion": "Reporte durante la caída"}
     # La BD se corta justo al escribir el ticket: el mapeador respalda el evento y avisa.
     original = contenedor().tickets._escribir
@@ -33,10 +33,12 @@ def test_escritura_respaldada_responde_202_y_se_sincroniza_al_volver(bd):
     with mock.patch.object(contenedor().tickets, "_escribir", cortar_y_escribir):
         r = cliente.post(f"{BASE}/tickets", ticket, format="json")
     assert r.status_code == 202 and r.json()["enContingencia"] is True
-    assert_error(admin.post(f"{BASE}/contingencia/sincronizacion", format="json"), 503, "CONTINGENCIA")  # sigue caída
+    assert len(contenedor().gestor.recuperar_pendientes()) == 1  # el 202 rotó el algoritmo y el evento sigue legible
+
+    ejecutar_ciclo()  # sigue caída: el ciclo no rompe y el respaldo queda intacto (RN-38)
+    assert len(contenedor().gestor.recuperar_pendientes()) == 1
 
     bd.restablecer()
-    sync = admin.post(f"{BASE}/contingencia/sincronizacion", format="json")
-    assert sync.status_code == 200 and sync.json()["exito"] and "1 eventos" in sync.json()["mensaje"]
+    ejecutar_ciclo()  # un ciclo del hilo: la BD volvió y el respaldo se sincroniza solo
     assert contenedor().gestor.recuperar_pendientes() == []
     assert any(t.descripcion == ticket["descripcion"] for t in contenedor().tickets.buscar_por_filtro("caída"))

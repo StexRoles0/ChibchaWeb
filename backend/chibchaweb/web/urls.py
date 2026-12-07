@@ -48,7 +48,5 @@ urlpatterns = [
     path("migraciones/<int:id>/ejecucion", v.VistaEjecucion.as_view()),
     path("migraciones/<int:id>/reporte", v.VistaReporte.as_view()),
     path("migraciones/<int:id>/cancelacion", v.VistaCancelacion.as_view()),
-    # Contingencia
-    path("contingencia/algoritmo", v.VistaAlgoritmo.as_view()),
-    path("contingencia/sincronizacion", v.VistaSincronizacion.as_view()),
+    # Contingencia (RT04): sin endpoints, la opera el sistema (D-26)
 ]

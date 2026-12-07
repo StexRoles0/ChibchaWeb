@@ -145,8 +145,7 @@ Regla: una vista llama **una** operación de servicio. Excepción: el callback d
 ### Contingencia: `ServicioContingencia`
 | Verbo y ruta | Permiso | Cuerpo → respuesta | Operación |
 |---|---|---|---|
-| `PUT /contingencia/algoritmo` | `GESTIONAR_CONTINGENCIA` | `{ nombre: 'AES'\|'ChaCha20'\|'Camellia'\|'Twofish' }` → `ResultadoOperacion` | `cambiarAlgoritmoCifrado` |
-| `POST /contingencia/sincronizacion` | `GESTIONAR_CONTINGENCIA` | → `ResultadoOperacion` (`mensaje` con cuántos sincronizó) | `sincronizarRespaldo` |
+Sin endpoints (D-26): el sistema llama `cambiarAlgoritmoCifrado` (algoritmo al azar después de cada evento respaldado) y `sincronizarRespaldo` (cada minuto, en el proceso del backend). La única huella en la API es el **202** con `enContingencia=true`.
 
 ### Tareas programadas (management commands, sin HTTP)
 | Comando | Operación | Programación |

@@ -2,7 +2,7 @@ import { Routes } from '@angular/router';
 import { operacion, rol } from '../../core/guardas';
 import { MigracionStore } from './migracion.store';
 
-/** M-16 a M-20 (M-17, la bandeja, está en `/soporte`). El estado de la migración vive mientras se está en el área de administración. */
+/** M-16, M-18 y M-19 (M-20 se retiró, D-26; M-17, la bandeja, está en `/soporte`). El estado de la migración vive mientras se está en el área de administración. */
 export const ADMIN_ROUTES: Routes = [
   {
     path: '',
@@ -24,11 +24,6 @@ export const ADMIN_ROUTES: Routes = [
         path: 'migracion',
         canActivate: [operacion('MIGRAR_DATOS')],
         loadComponent: () => import('./migracion').then((m) => m.Migracion),
-      },
-      {
-        path: 'contingencia',
-        canActivate: [operacion('GESTIONAR_CONTINGENCIA')],
-        loadComponent: () => import('./contingencia').then((m) => m.Contingencia),
       },
     ],
   },

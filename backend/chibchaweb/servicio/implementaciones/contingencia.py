@@ -1,4 +1,7 @@
-"""Contingencia (RT04): algoritmo de cifrado activo y sincronización del respaldo."""
+"""Contingencia (RT04): algoritmo de cifrado activo y sincronización del respaldo.
+
+Las dos operaciones las llama el sistema, no un actor (D-26): el algoritmo cambia al azar tras cada evento respaldado y
+la sincronización corre cada minuto."""
 
 from __future__ import annotations
 
@@ -57,7 +60,8 @@ class ServicioContingenciaImpl(ServicioContingencia):
 
     def sincronizar_respaldo(self) -> ResultadoOperacion:
         """RT04 (RN-37). Reinserta los eventos en orden dentro de una unidad de trabajo; si uno falla se revierte todo
-        y no se limpia el respaldo. Con la BD caída falla la propia unidad y el respaldo queda intacto (503)."""
+        y no se limpia el respaldo. Con la BD caída falla la propia unidad, el respaldo queda intacto y
+        el llamador reintenta en el siguiente ciclo."""
         try:
             pendientes = self._gestor.recuperar_pendientes()
         except ErrorDominio as error:

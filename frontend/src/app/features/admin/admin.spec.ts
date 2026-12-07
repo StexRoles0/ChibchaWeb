@@ -2,14 +2,12 @@ import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, convertToParamMap, provideRouter, Router } from '@angular/router';
 import { BehaviorSubject, of, throwError } from 'rxjs';
 import { ConsultasApi } from '../../core/api/consultas.api';
-import { ContingenciaApi } from '../../core/api/contingencia.api';
 import { LogSimulacion, ResultadoConsulta } from '../../core/api/dto';
 import { MigracionApi } from '../../core/api/migracion.api';
 import { USUARIOS_SIMULADOS } from '../../core/api/simulado/sesiones';
 import { SesionStore } from '../../core/auth/sesion.store';
 import { ADMIN_ROUTES } from './admin.routes';
 import { Consultas } from './consultas';
-import { Contingencia } from './contingencia';
 import { InicioAdmin } from './inicio';
 import { Migracion } from './migracion';
 import { aEntrada, MigracionStore } from './migracion.store';
@@ -46,9 +44,9 @@ const LOG: LogSimulacion = {
 const SIM = { idProceso: 4, exito: true, registrosLeidos: 5 };
 
 describe('rutas de administración (docs/ui.md)', () => {
-  it('M-16 pide CONSULTAR_REGISTROS y rol Administrador; M-18/M-19 MIGRAR_DATOS; M-20 GESTIONAR_CONTINGENCIA', () => {
+  it('M-16 pide CONSULTAR_REGISTROS y rol Administrador; M-18/M-19 MIGRAR_DATOS', () => {
     const hijos = ADMIN_ROUTES[0].children!;
-    expect(hijos.map((r) => r.path)).toEqual(['', 'consultas', 'migracion', 'contingencia']);
+    expect(hijos.map((r) => r.path)).toEqual(['', 'consultas', 'migracion']);
     expect(hijos.find((r) => r.path === 'consultas')!.canActivate?.length).toBe(2);
     for (const r of hijos.filter((x) => x.path !== 'consultas')) {
       expect(r.canActivate?.length).toBe(1);
@@ -67,13 +65,12 @@ describe('M-18 Inicio del administrador', () => {
     return TestBed.createComponent(InicioAdmin);
   }
 
-  it('enlaza consultas, migración y contingencia, sin inventar estados del sistema', async () => {
+  it('enlaza consultas y migración, sin inventar estados del sistema', async () => {
     const f = montar();
     await asentar(f);
     expect(el(f).textContent).toContain('Administración');
     expect(el(f).querySelector('a[href="/admin/consultas"]')).not.toBeNull();
     expect(el(f).querySelector('a[href="/admin/migracion"]')).not.toBeNull();
-    expect(el(f).querySelector('a[href="/admin/contingencia"]')).not.toBeNull();
     expect(el(f).textContent).not.toContain('Eventos en respaldo');
     expect(el(f).textContent).not.toContain('Última migración');
   });
@@ -81,7 +78,6 @@ describe('M-18 Inicio del administrador', () => {
   it('solo muestra los atajos que la sesión puede usar', async () => {
     const f = montar({ ...USUARIOS_SIMULADOS.admin!, operaciones: ['MIGRAR_DATOS'] });
     await asentar(f);
-    expect(el(f).querySelector('a[href="/admin/contingencia"]')).toBeNull();
     expect(el(f).querySelector('a[href="/admin/consultas"]')).toBeNull();
     expect(el(f).querySelector('a[href="/admin/migracion"]')).not.toBeNull();
   });
@@ -433,81 +429,5 @@ describe('M-19 Migración', () => {
     boton(el(f), 'Ejecutar simulación').click();
     await asentar(f);
     expect(el(f).querySelector('.aviso.error')?.textContent).toContain('No tienes permiso.');
-  });
-});
-
-describe('M-20 Contingencia', () => {
-  async function montar(api: Partial<ContingenciaApi>) {
-    TestBed.configureTestingModule({
-      providers: [provideRouter([]), { provide: ContingenciaApi, useValue: api }],
-    });
-    const f = TestBed.createComponent(Contingencia);
-    await asentar(f);
-    return f;
-  }
-
-  it('muestra los cuatro algoritmos (AES elegido), el aviso de re-cifrado y no lista pendientes', async () => {
-    const f = await montar({});
-    expect(el(f).textContent).toContain('Contingencia de base de datos');
-    expect(el(f).textContent).toContain('se vuelven a cifrar con el nuevo algoritmo');
-    const radios = Array.from(el(f).querySelectorAll<HTMLInputElement>('input[type="radio"]'));
-    expect(radios.map((r) => r.value)).toEqual(['AES', 'ChaCha20', 'Camellia', 'Twofish']);
-    expect(radios.find((r) => r.checked)?.value).toBe('AES');
-    expect(el(f).querySelector('table')).toBeNull();
-    expect(boton(el(f), 'Sincronizar respaldo')).toBeDefined();
-  });
-
-  it('Aplicar manda el algoritmo elegido y muestra el mensaje', async () => {
-    const cambiarAlgoritmoCifrado = vi.fn(() =>
-      op({ mensaje: 'Algoritmo aplicado: Twofish. Los pendientes se volvieron a cifrar.' }),
-    );
-    const f = await montar({ cambiarAlgoritmoCifrado });
-    el(f).querySelector<HTMLInputElement>('input[value="Twofish"]')!.click();
-    await asentar(f);
-    boton(el(f), 'Aplicar algoritmo').click();
-    await asentar(f);
-    expect(cambiarAlgoritmoCifrado).toHaveBeenCalledWith('Twofish');
-    expect(el(f).querySelector('.aviso.exito')?.textContent).toContain('Twofish');
-  });
-
-  it('exito=false al aplicar el algoritmo se muestra como error', async () => {
-    const f = await montar({
-      cambiarAlgoritmoCifrado: () =>
-        op({ exito: false, mensaje: 'El algoritmo no está admitido.' }),
-    });
-    boton(el(f), 'Aplicar algoritmo').click();
-    await asentar(f);
-    expect(el(f).querySelector('.aviso.error')?.textContent).toContain('no está admitido');
-  });
-
-  it('Sincronizar muestra el mensaje con cuántos eventos reinsertó', async () => {
-    const sincronizarRespaldo = vi.fn(() => op({ mensaje: 'Se sincronizaron 2 eventos.' }));
-    const f = await montar({ sincronizarRespaldo });
-    boton(el(f), 'Sincronizar respaldo').click();
-    await asentar(f);
-    expect(sincronizarRespaldo).toHaveBeenCalled();
-    expect(el(f).querySelector('.aviso.exito')?.textContent).toContain(
-      'Se sincronizaron 2 eventos',
-    );
-  });
-
-  it('exito=false al sincronizar (la base sigue caída) se muestra como advertencia', async () => {
-    const f = await montar({
-      sincronizarRespaldo: () =>
-        op({ exito: false, mensaje: 'La base de datos sigue sin responder.' }),
-    });
-    boton(el(f), 'Sincronizar respaldo').click();
-    await asentar(f);
-    expect(el(f).querySelector('.aviso.advertencia')?.textContent).toContain('sigue sin responder');
-  });
-
-  it('un error HTTP al sincronizar se ve como error', async () => {
-    const f = await montar({
-      sincronizarRespaldo: () =>
-        throwError(() => ({ estado: 503, mensaje: 'Servicio no disponible.' })),
-    });
-    boton(el(f), 'Sincronizar respaldo').click();
-    await asentar(f);
-    expect(el(f).querySelector('.aviso.error')?.textContent).toContain('Servicio no disponible.');
   });
 });

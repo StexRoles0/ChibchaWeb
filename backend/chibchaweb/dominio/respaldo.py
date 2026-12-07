@@ -12,6 +12,7 @@ import binascii
 import hashlib
 import hmac
 import os
+import threading
 from abc import ABC, abstractmethod
 from pathlib import Path
 
@@ -265,6 +266,9 @@ class GestorContingencia:
 
     Mantiene solo la estrategia de cifrado activa (Strategy): el medio siempre queda cifrado con un único algoritmo
     y su primera línea (la cabecera) guarda el nombre de ese algoritmo.
+
+    Es compartido por los hilos de las peticiones y por el de la sincronización automática (D-26 (4)): un cerrojo
+    privado serializa ``respaldar``, ``cambiar_algoritmo``, ``recuperar_pendientes`` y ``confirmar_sincronizacion``.
     """
 
     _CABECERA = "#ALGORITMO "
@@ -276,6 +280,11 @@ class GestorContingencia:
             raise ValidacionError("medio", "El medio de respaldo es obligatorio")
         self._algoritmo = algoritmo
         self._medio = medio
+        self._cerrojo = threading.RLock()
+        # Cuántos eventos devolvió el último ``recuperar_pendientes``: son los únicos que confirma la sincronización.
+        # Los eventos solo se agregan al final y ``cambiar_algoritmo`` reescribe en el mismo orden, así que son
+        # siempre los primeros del medio.
+        self._recuperados = 0
 
     @property
     def algoritmo(self) -> AlgoritmoCifrado:
@@ -292,16 +301,17 @@ class GestorContingencia:
         """
         if nuevo is None:
             return False
-        try:
-            _, cuerpo = self._leer()
-            originales = self._medio.leer_pendientes()
-            recifrados = [nuevo.cifrar(self._algoritmo.descifrar(linea)) for linea in cuerpo]
-            if recifrados:
-                self._reescribir([self._CABECERA + nuevo.nombre(), *recifrados], originales)
-        except Exception:
-            return False
-        self._algoritmo = nuevo
-        return True
+        with self._cerrojo:
+            try:
+                _, cuerpo = self._leer()
+                originales = self._medio.leer_pendientes()
+                recifrados = [nuevo.cifrar(self._algoritmo.descifrar(linea)) for linea in cuerpo]
+                if recifrados:
+                    self._reescribir([self._CABECERA + nuevo.nombre(), *recifrados], originales)
+            except Exception:
+                return False
+            self._algoritmo = nuevo
+            return True
 
     def respaldar(self, tipo_evento: str, contenido: str) -> bool:
         """Cifra ``tipo_evento|contenido`` con el algoritmo activo y lo escribe en el medio.
@@ -311,36 +321,52 @@ class GestorContingencia:
         tipo = (tipo_evento or "").strip()
         if not tipo or "|" in tipo:
             raise ValidacionError("tipoEvento", "El tipo de evento es obligatorio y no admite '|'")
-        try:
-            if not self._medio.disponible():
+        with self._cerrojo:
+            try:
+                if not self._medio.disponible():
+                    return False
+                cabecera, cuerpo = self._leer()
+                if cabecera is None and not cuerpo:
+                    self._medio.escribir(self._CABECERA + self._algoritmo.nombre())
+                elif cabecera is not None and cabecera != self._algoritmo.nombre():
+                    return False
+                self._medio.escribir(self._algoritmo.cifrar(f"{tipo}|{contenido}"))
+            except OSError:
                 return False
-            cabecera, cuerpo = self._leer()
-            if cabecera is None and not cuerpo:
-                self._medio.escribir(self._CABECERA + self._algoritmo.nombre())
-            elif cabecera is not None and cabecera != self._algoritmo.nombre():
-                return False
-            self._medio.escribir(self._algoritmo.cifrar(f"{tipo}|{contenido}"))
-        except OSError:
-            return False
-        return True
+            return True
 
     def recuperar_pendientes(self) -> list[str]:
         """Lee y descifra los registros pendientes, en el orden escrito (RN-37).
 
         Cada elemento devuelto tiene la forma ``tipo_evento|contenido``.
         """
-        cabecera, cuerpo = self._leer()
-        if cabecera is not None and cabecera != self._algoritmo.nombre():
-            raise ReglaNegocioError(f"El respaldo está cifrado con {cabecera} y el algoritmo activo es otro")
-        return [self._algoritmo.descifrar(linea) for linea in cuerpo]
+        with self._cerrojo:
+            cabecera, cuerpo = self._leer()
+            if cabecera is not None and cabecera != self._algoritmo.nombre():
+                raise ReglaNegocioError(f"El respaldo está cifrado con {cabecera} y el algoritmo activo es otro")
+            eventos = [self._algoritmo.descifrar(linea) for linea in cuerpo]
+            self._recuperados = len(eventos)
+            return eventos
 
     def confirmar_sincronizacion(self) -> bool:
-        """Vacía el medio una vez sincronizado; ``False`` si falla."""
-        try:
-            self._medio.limpiar()
-        except OSError:
-            return False
-        return True
+        """Quita del medio los eventos que devolvió el último ``recuperar_pendientes``; ``False`` si falla.
+
+        Conserva los que llegaron después (D-26 (4)); si no quedó ninguno, vacía el medio.
+        """
+        with self._cerrojo:
+            try:
+                lineas = self._medio.leer_pendientes()
+                cabecera = lineas[0] if lineas and lineas[0].startswith(self._CABECERA) else None
+                cuerpo = lineas[1:] if cabecera is not None else lineas
+                resto = cuerpo[self._recuperados :]
+                if resto:
+                    self._reescribir([cabecera, *resto] if cabecera is not None else resto, lineas)
+                else:
+                    self._medio.limpiar()
+            except OSError:
+                return False
+            self._recuperados = 0
+            return True
 
     # --- auxiliares ---------------------------------------------------------------------------
     def _leer(self) -> tuple[str | None, list[str]]:

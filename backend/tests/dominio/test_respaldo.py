@@ -222,6 +222,19 @@ def test_rn37_recupera_en_el_orden_escrito_y_confirmar_vacia(gestor, medio):
     assert medio.lineas == []
 
 
+def test_d26_confirmar_conserva_los_eventos_que_llegaron_despues(gestor, medio, algoritmos):
+    gestor.respaldar("Comision.insertar", "uno")
+    gestor.respaldar("Comision.insertar", "dos")
+    assert len(gestor.recuperar_pendientes()) == 2  # lo que se sincroniza
+    gestor.respaldar("Comision.insertar", "tres")  # llega durante la sincronización
+    assert gestor.cambiar_algoritmo(algoritmos[1]) is True  # y el algoritmo rota en medio
+    assert gestor.confirmar_sincronizacion() is True
+    assert medio.lineas[0] == "#ALGORITMO ChaCha20"
+    assert gestor.recuperar_pendientes() == ["Comision.insertar|tres"]
+    assert gestor.confirmar_sincronizacion() is True
+    assert medio.lineas == []
+
+
 def test_rn36_registro_de_respaldo_alterado_o_con_otra_clave(gestor, medio, algoritmos):
     gestor.respaldar("Usuario.insertar", CONTENIDO)
     medio.lineas[1] = algoritmos[1].cifrar("Usuario.insertar|x")  # cifrado con otro algoritmo

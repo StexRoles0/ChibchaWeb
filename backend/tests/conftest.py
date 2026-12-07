@@ -1,6 +1,8 @@
 """Fixtures globales. La BD de prueba se crea con docs/schema.sql + docs/seed_dev.sql (D-03, D-14)."""
 
 import os
+
+os.environ.setdefault("SINCRONIZACION_AUTOMATICA", "false")  # D-26: las pruebas no arrancan el hilo
 from pathlib import Path
 
 import pytest

@@ -42,7 +42,6 @@ describe('Shell', () => {
       'Inicio',
       'Consultas',
       'Migración',
-      'Contingencia',
       'Reportar novedad',
     ]);
   });

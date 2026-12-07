@@ -1,4 +1,3 @@
-import { ALGORITMOS } from '../contingencia.api';
 import { LogSimulacion, ReporteMigracion, ResultadoMigracion, ResultadoSimulacion } from '../dto';
 import { guardar, leer } from './almacen';
 import { exigirOperacion, noEncontrado, operacionFallida, operacionOk } from './comun';
@@ -71,40 +70,6 @@ function guardarProceso(p: ProcesoSim): void {
 export const adminSimulado: ManejadorSim = (p) => {
   const clave = `${p.metodo} ${p.ruta}`;
 
-  if (clave === 'PUT /contingencia/algoritmo') {
-    exigirOperacion('GESTIONAR_CONTINGENCIA');
-    const nombre = (p.cuerpo as { nombre?: unknown } | null)?.nombre;
-    if (!(ALGORITMOS as readonly unknown[]).includes(nombre)) {
-      return { estado: 200, cuerpo: operacionFallida('El algoritmo no está admitido.') };
-    }
-    guardar('algoritmo', nombre);
-    return {
-      estado: 200,
-      cuerpo: operacionOk(
-        `Algoritmo aplicado: ${nombre}. Los registros pendientes se volvieron a cifrar.`,
-      ),
-    };
-  }
-  if (clave === 'POST /contingencia/sincronizacion') {
-    exigirOperacion('GESTIONAR_CONTINGENCIA');
-    // RN-37: si la base sigue caída no se sincroniza nada y el respaldo no se vacía.
-    if (fallaForzada() === 'contingencia') {
-      return {
-        estado: 200,
-        cuerpo: operacionFallida('La base de datos sigue sin responder; el respaldo se conserva.'),
-      };
-    }
-    const n = pendientes();
-    guardar('respaldo.v2', 0);
-    return {
-      estado: 200,
-      cuerpo: operacionOk(
-        n === 0
-          ? 'No había eventos pendientes en el respaldo.'
-          : `Se sincronizaron ${n} ${n === 1 ? 'evento' : 'eventos'}. El respaldo quedó al día.`,
-      ),
-    };
-  }
 
   if (clave === 'POST /migraciones/simulacion') {
     exigirOperacion('MIGRAR_DATOS');

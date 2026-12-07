@@ -30,7 +30,6 @@ services:
       DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,backend
       CSRF_TRUSTED_ORIGINS: http://localhost:14200,http://127.0.0.1:14200
       CLAVE_CIFRADO: ZGV2LWNsYXZlLWNpZnJhZG8tMzItYnl0ZXMtMDAwMDA=
-      ALGORITMO_CIFRADO: AES
       RUTA_RESPALDO: /tmp/respaldo-e2e.log
       SIMULAR_EXTERNOS: "true"
       RUTA_DOCS: /docs

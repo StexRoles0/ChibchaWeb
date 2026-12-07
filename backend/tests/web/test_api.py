@@ -2,8 +2,6 @@
 
 from datetime import date
 
-from rest_framework.test import APIClient
-
 from tests.web.conftest import BASE, PAGO, PERFIL, assert_error, cuerpo_registro, entrar
 
 
@@ -151,12 +149,3 @@ def test_migracion_simular_ejecutar_y_reportar(admin):
     assert admin.post(f"{BASE}/migraciones/{otra}/cancelacion", format="json").json()["exito"]
     repetida = admin.post(f"{BASE}/migraciones/{otra}/ejecucion", format="json")
     assert repetida.status_code == 200 and repetida.json()["exito"] is False
-
-
-def test_contingencia_algoritmo_y_sincronizacion_sin_pendientes(admin):
-    r = admin.put(f"{BASE}/contingencia/algoritmo", {"nombre": "Twofish"}, format="json")
-    assert r.status_code == 200 and r.json()["exito"]
-    assert admin.put(f"{BASE}/contingencia/algoritmo", {"nombre": "Blowfish"}, format="json").json()["exito"] is False
-    sync = admin.post(f"{BASE}/contingencia/sincronizacion", format="json")
-    assert sync.status_code == 200 and sync.json()["exito"]
-    assert_error(APIClient().post(f"{BASE}/contingencia/sincronizacion", format="json"), 401, "NO_AUTENTICADO")

@@ -3,7 +3,7 @@ import { RouterLink } from '@angular/router';
 import { SesionStore } from '../../core/auth/sesion.store';
 
 /**
- * M-18 · Inicio del administrador: atajos a Consultas, Migración y Contingencia. El estado de
+ * M-18 · Inicio del administrador: atajos a Consultas y Migración. El estado de
  * la base de datos y los eventos en respaldo no tienen operación de servicio (D-18), así que no
  * se muestran.
  */
@@ -35,16 +35,6 @@ import { SesionStore } from '../../core/auth/sesion.store';
             <span>
               <strong>Migración de datos legados</strong>
               <span class="detalle">Simular, revisar el log y ejecutar la migración real</span>
-            </span>
-            <span class="flecha" aria-hidden="true">→</span>
-          </a>
-        }
-        @if (puedeContingencia) {
-          <a class="tarjeta atajo" routerLink="/admin/contingencia">
-            <span class="ficha" aria-hidden="true">C</span>
-            <span>
-              <strong>Contingencia</strong>
-              <span class="detalle">Algoritmo de cifrado y sincronización del respaldo</span>
             </span>
             <span class="flecha" aria-hidden="true">→</span>
           </a>
@@ -111,5 +101,4 @@ export class InicioAdmin {
 
   protected readonly puedeConsultar = this.sesion.tieneOperacion('CONSULTAR_REGISTROS');
   protected readonly puedeMigrar = this.sesion.tieneOperacion('MIGRAR_DATOS');
-  protected readonly puedeContingencia = this.sesion.tieneOperacion('GESTIONAR_CONTINGENCIA');
 }

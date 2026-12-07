@@ -39,12 +39,16 @@ from chibchaweb.web.utilidades import (
     transaccional,
     url_de_autorizacion,
 )
-from config.contenedor import contenedor
+from config.contenedor import contenedor, rotar_algoritmo
 
 
 def respuesta(dto: Any, creado: bool = False) -> Response:
-    """200 con el DTO (incluso con ``exito=false``); 201 si crea; 202 si la escritura quedó respaldada (RT04)."""
+    """200 con el DTO (incluso con ``exito=false``); 201 si crea; 202 si la escritura quedó respaldada (RT04).
+
+    Tras un evento respaldado el sistema rota el algoritmo de cifrado al azar (D-26 (2)).
+    """
     if getattr(dto, "en_contingencia", False):
+        rotar_algoritmo()
         estado = 202
     elif creado and getattr(dto, "exito", True):
         estado = 201
@@ -485,23 +489,3 @@ class VistaCancelacion(_VistaMigracion):
     @transaccional
     def post(self, request, id):
         return respuesta(contenedor().servicio_migracion.cancelar_migracion(id))
-
-
-# --- Contingencia (RT04) ---------------------------------------------------------------------------
-class VistaAlgoritmo(VistaBase):
-    """``PUT /contingencia/algoritmo``."""
-
-    permission_classes = [TieneOperacion("GESTIONAR_CONTINGENCIA")]
-
-    def put(self, request):
-        s = _datos(ser.AlgoritmoSerializer, request)
-        return respuesta(contenedor().servicio_contingencia.cambiar_algoritmo_cifrado(s.validated_data["nombre"]))
-
-
-class VistaSincronizacion(VistaBase):
-    """``POST /contingencia/sincronizacion``. Sin ``@transaccional``: el servicio abre su propia unidad de trabajo."""
-
-    permission_classes = [TieneOperacion("GESTIONAR_CONTINGENCIA")]
-
-    def post(self, request):
-        return respuesta(contenedor().servicio_contingencia.sincronizar_respaldo())

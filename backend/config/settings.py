@@ -99,7 +99,9 @@ _CLAVE_CIFRADO_DESARROLLO = "ZGV2LWNsYXZlLWNpZnJhZG8tMzItYnl0ZXMtMDAwMDA="
 CLAVE_CIFRADO = env("CLAVE_CIFRADO", default=_CLAVE_CIFRADO_DESARROLLO if DEBUG else "")
 if not DEBUG and CLAVE_CIFRADO in ("", _CLAVE_CIFRADO_DESARROLLO):
     raise ImproperlyConfigured("Con DJANGO_DEBUG=False hay que definir una CLAVE_CIFRADO propia (no la de desarrollo)")
-ALGORITMO_CIFRADO = env("ALGORITMO_CIFRADO", default="AES")
+# RT04 automático (D-26): el algoritmo se escoge al azar por evento y el respaldo se sincroniza cada minuto desde un
+# hilo del proceso web (config/wsgi.py). Se desactiva con SINCRONIZACION_AUTOMATICA=false (pruebas).
+SINCRONIZACION_AUTOMATICA = env.bool("SINCRONIZACION_AUTOMATICA", default=True)
 RUTA_RESPALDO = env("RUTA_RESPALDO", default=str(BASE_DIR / "respaldo" / "respaldo.log"))
 
 # Integraciones externas (D-05, D-06)

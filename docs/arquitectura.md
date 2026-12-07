@@ -73,8 +73,7 @@ class ServicioSoporteImpl(ServicioSoporte):
 ```python
 @lru_cache
 def contenedor() -> "Contenedor":
-    gestor = GestorContingencia(algoritmo=algoritmo_por_nombre(settings.ALGORITMO_CIFRADO),
-                                medio=ArchivoPlano(settings.RUTA_RESPALDO))
+    gestor = construir_gestor(algoritmos)  # algoritmo de la cabecera del respaldo si hay pendientes; si no, al azar (D-26)
     usuarios = MapeadorUsuario(gestor)
     suscripciones = MapeadorSuscripcion(gestor)
     ...
@@ -129,6 +128,8 @@ Regla única (sección 3 del documento): lectura fallida → error al actor; esc
 - Si `_respaldar` devuelve `True`, el mapeador lanza `ContingenciaActivaError` (excepción del dominio, `dominio/errores.py`). La implementación del servicio la captura y devuelve `ResultadoOperacion(exito=True, enContingencia=True, mensaje="Solicitud recibida; se aplicará al restablecer el servicio")` (o `ResultadoEmision(enContingencia=True)` en el cheque). La vista responde **202**. Si `_respaldar` devuelve `False` (el medio no está disponible), se propaga el error original y la vista responde **503**.
 - `MapeadorMigracion` no respalda: la migración se revierte.
 - `GestorContingencia` guarda **solo** el algoritmo activo. `cambiarAlgoritmo(nuevo)` descifra los pendientes con el actual y los vuelve a cifrar con el nuevo; así el archivo siempre está cifrado con un único algoritmo.
+- **El sistema escoge el algoritmo (D-26):** después de cada evento respaldado, `respuesta()` (`web/vistas.py`) llama `rotar_algoritmo()` (`config/contenedor.py`), que escoge otro algoritmo al azar y llama `ServicioContingencia.cambiarAlgoritmoCifrado(nombre)`.
+- **Sincronización automática (D-26):** `config/sincronizacion.py` corre un hilo en el proceso del backend (lo arranca `config/wsgi.py`). Cada 60 s, si hay pendientes, llama `sincronizarRespaldo()`; con la BD caída registra una línea y reintenta en el siguiente ciclo. El gestor serializa sus operaciones con un cerrojo y `confirmarSincronizacion()` solo borra los eventos que se sincronizaron.
 - `ServicioContingencia.sincronizarRespaldo()` toma `recuperarPendientes()` (ya descifrados), pasa cada evento a `restaurar(contenido)` del repositorio según la raíz (Usuario, Suscripcion, Comision, SolicitudDominio, Ticket), y si todos salen bien llama `confirmarSincronizacion()`, que limpia el medio.
 - Formato del archivo plano: una línea por evento, `base64(cifrado(tipo_evento|contenido))`; la cabecera del archivo guarda el nombre del algoritmo activo.
 

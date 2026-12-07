@@ -4,7 +4,7 @@ El trabajo se hace **por capas en el backend y por casos de uso en general**. Pr
 
 ## Fase 0 — Andamiaje
 - `docker-compose.yml` con `db` (postgres:16, que monta `schema.sql` y `seed_dev.sql`), `backend` (python:3.12), `frontend` (node:20 en desarrollo y nginx en producción, con proxy de `/api` al backend) y `tareas` (supercronic: `cargar_pagos` 02:00 y `liquidar_comisiones` 03:00). Volumen persistente para el archivo de contingencia.
-- `.env.example` con: `DJANGO_SECRET_KEY`, `DATABASE_URL`, `CLAVE_CIFRADO`, `ALGORITMO_CIFRADO=AES`, `RUTA_RESPALDO`, `SIMULAR_EXTERNOS=true`, `CORREO_ADMINISTRADOR`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_DISCOVERY_URL`, `SMTP_*`.
+- `.env.example` con: `DJANGO_SECRET_KEY`, `DATABASE_URL`, `CLAVE_CIFRADO`, `RUTA_RESPALDO`, `SIMULAR_EXTERNOS=true`, `CORREO_ADMINISTRADOR`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_DISCOVERY_URL`, `SMTP_*`.
 - Backend: proyecto `config`, paquete `chibchaweb` con las carpetas de `backend/CLAUDE.md`, `pytest`, `ruff`, `import-linter`, `djangorestframework-camel-case`.
 - Frontend: `ng new frontend --standalone --routing --style=scss`, `proxy.conf.json`, ESLint, tokens de diseño y el *shell* (barra superior + menú lateral).
 - **Salida:** `docker compose up` levanta todo, y `lint-imports` y `pytest` corren (aunque no haya pruebas todavía).
@@ -26,7 +26,7 @@ Se usa `/implementar-cu <CU>` en este orden, porque cada uno habilita al siguien
 6. DOM-01, DOM-02
 7. FAC-01, COM-01, COM-02 (comandos)
 8. MIG-01
-9. RT04 (pantalla M-20 + pruebas de caída de BD)
+9. RT04 (automático, sin pantalla: D-26; pruebas de caída de BD)
 
 ## Fase 4 — Cierre
 E2E con Playwright, uno por CU en su flujo principal más los flujos alternos clave (bloqueo tras tres intentos, tarjeta `…0002` rechazada, cobro suspendido al cuarto fallo, dominio pendiente de reenvío, escalar en el último nivel, migración revertida, BD caída con 202 y luego sincronización). Revisión final de conformidad con el modelo (`/revisar-conformidad`). Si se resolvió algún punto de `pendientes-modelo.md` que cambia el modelo, pasarlo a EA.

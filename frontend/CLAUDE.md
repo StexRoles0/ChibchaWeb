@@ -25,7 +25,7 @@ frontend/src/
 │   │   ├── cliente/                  # M-05..M-09
 │   │   ├── soporte/                  # M-10 (compartida), M-17
 │   │   ├── gestion/                  # M-11..M-15 (formulario M-13 reutilizable empleado/distribuidor)
-│   │   └── admin/                    # M-16 (consultas), M-18..M-20
+│   │   └── admin/                    # M-16 (consultas), M-18, M-19 (M-20 retirada, D-26)
 │   ├── shared/                       # tabla, etiqueta-estado, campo, dialogo-confirmacion, monto pipe
 │   └── app.routes.ts                 # rutas y guardas de docs/ui.md
 ├── styles/                           # tokens.scss (docs/ui.md), base.scss, componentes.scss

@@ -165,9 +165,3 @@ class FechaSerializer(serializers.Serializer):
     """``?fecha=AAAA-MM-DD`` de la bandeja diaria; sin fecha, hoy."""
 
     fecha = serializers.DateField(required=False)
-
-
-class AlgoritmoSerializer(serializers.Serializer):
-    """``{ nombre }``: el servicio decide si el algoritmo existe."""
-
-    nombre = serializers.CharField(max_length=40)
