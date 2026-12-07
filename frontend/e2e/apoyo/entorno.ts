@@ -79,3 +79,19 @@ export function fechaCortaUi(iso: string): string {
   const [a, m, d] = iso.split('-').map(Number);
   return `${d} ${meses[m - 1]} ${a}`;
 }
+
+/**
+ * Corre `cargar_pagos` con el reloj del proceso congelado en `fecha` (mediodía de Bogotá). `Suscripcion.cobrar`
+ * (modelo: `cobrar(pasarela)`, sin fecha) programa el reintento con el reloj, no con `--fecha`; para avanzar 3 días
+ * entre intentos hace falta mover el reloj (freezegun, como en las pruebas del backend).
+ */
+export function cargarPagosCongelado(fecha: string): string {
+  const guion = [
+    'from freezegun import freeze_time',
+    'from django.core.management import call_command',
+    `with freeze_time("${fecha} 17:00:00"):`,
+    `    call_command("cargar_pagos", "--fecha", "${fecha}")`,
+    '',
+  ].join('\n');
+  return compose(['exec', '-T', 'backend', 'python', 'manage.py', 'shell'], guion);
+}

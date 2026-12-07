@@ -1,5 +1,5 @@
 import { FormControl, FormGroup, ValidatorFn, Validators } from '@angular/forms';
-import { DatosClienteDTO } from '../../core/api/dto';
+import { DatosPerfil } from '../../core/api/dto';
 import { codigoPostal, nombreSitio, noVacio, telefono } from './validadores';
 
 export function crearFormPersonal() {
@@ -16,41 +16,24 @@ export function crearFormPersonal() {
     codigoPostalResidencia: texto(codigoPostal),
     sitio: texto(nombreSitio),
     plataforma: new FormControl('UNIX', { nonNullable: true, validators: [Validators.required] }),
-    codigoDistribuidor: new FormControl('', { nonNullable: true }),
   });
 }
 
 export type FormPersonal = ReturnType<typeof crearFormPersonal>;
 
-/** Bloque PERSONAL / datos del paso 1 listo para el contrato. */
-export function leerPersonal(
-  form: FormPersonal,
-  conDistribuidor: boolean,
-): Pick<
-  DatosClienteDTO,
-  | 'nombre'
-  | 'telefono'
-  | 'lineaResidencia'
-  | 'ciudadResidencia'
-  | 'codigoPostalResidencia'
-  | 'sitio'
-  | 'plataforma'
-  | 'codigoDistribuidor'
-> {
+/** `DatosPerfil` listo para el contrato. Nombre y correo no se editan: vienen de la identidad. */
+export function leerPersonal(form: FormPersonal, correo: string): DatosPerfil {
   const v = form.getRawValue();
-  const datos = {
+  return {
     nombre: v.nombre.trim(),
+    correo,
     telefono: v.telefono.trim(),
     lineaResidencia: v.lineaResidencia.trim(),
     ciudadResidencia: v.ciudadResidencia.trim(),
     codigoPostalResidencia: v.codigoPostalResidencia.trim(),
     sitio: v.sitio.trim().toLowerCase(),
-    plataforma: v.plataforma as 'WINDOWS' | 'UNIX',
-  } as ReturnType<typeof leerPersonal>;
-  if (conDistribuidor && v.codigoDistribuidor.trim()) {
-    datos.codigoDistribuidor = v.codigoDistribuidor.trim().toUpperCase();
-  }
-  return datos;
+    plataforma: v.plataforma as DatosPerfil['plataforma'],
+  };
 }
 
 export const PLATAFORMAS = [

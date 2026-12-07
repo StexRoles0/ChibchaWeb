@@ -1,10 +1,10 @@
-"""UnidadDeTrabajoDjango: confirmar y revertir (P-04, RN-27)."""
+"""UnidadDeTrabajoBD: confirmar y revertir (M-08, RN-34)."""
 
 import pytest
 
 from chibchaweb.dominio.cuentas import Distribuidor
 from chibchaweb.dominio.errores import EstadoInvalidoError
-from chibchaweb.persistencia.transacciones import UnidadDeTrabajoDjango
+from chibchaweb.persistencia.transacciones import UnidadDeTrabajoBD
 
 
 def _nuevo(n):
@@ -12,28 +12,28 @@ def _nuevo(n):
 
 
 def test_confirmar_conserva_los_cambios(usuarios):
-    unidad = UnidadDeTrabajoDjango()
+    unidad = UnidadDeTrabajoBD()
     unidad.iniciar()
     d = _nuevo(1)
     usuarios.insertar(d)
     unidad.confirmar()
-    assert usuarios.existe(d.id) and usuarios.buscar_por_correo("d1@x.co") is not None
+    assert usuarios._existe(d.id) and usuarios.buscar_por_correo("d1@x.co") is not None
 
 
 def test_revertir_descarta_todo_lo_escrito_en_la_unidad(usuarios):
-    unidad = UnidadDeTrabajoDjango()
+    unidad = UnidadDeTrabajoBD()
     unidad.iniciar()
     a, b = _nuevo(2), _nuevo(3)
     usuarios.insertar(a)
     usuarios.insertar(b)
-    assert usuarios.existe(a.id)
+    assert usuarios._existe(a.id)
     unidad.revertir()
-    assert not usuarios.existe(a.id) and not usuarios.existe(b.id)
+    assert not usuarios._existe(a.id) and not usuarios._existe(b.id)
     assert usuarios.buscar_por_correo("d2@x.co") is None
 
 
 def test_revertir_interno_no_afecta_lo_anterior(usuarios):
-    externa, interna = UnidadDeTrabajoDjango(), UnidadDeTrabajoDjango()
+    externa, interna = UnidadDeTrabajoBD(), UnidadDeTrabajoBD()
     externa.iniciar()
     a = _nuevo(4)
     usuarios.insertar(a)
@@ -42,11 +42,11 @@ def test_revertir_interno_no_afecta_lo_anterior(usuarios):
     usuarios.insertar(b)
     interna.revertir()
     externa.confirmar()
-    assert usuarios.existe(a.id) and not usuarios.existe(b.id)
+    assert usuarios._existe(a.id) and not usuarios._existe(b.id)
 
 
 def test_se_puede_seguir_usando_tras_revertir_y_exige_iniciar(usuarios):
-    unidad = UnidadDeTrabajoDjango()
+    unidad = UnidadDeTrabajoBD()
     with pytest.raises(EstadoInvalidoError):
         unidad.confirmar()
     with pytest.raises(EstadoInvalidoError):
@@ -57,4 +57,4 @@ def test_se_puede_seguir_usando_tras_revertir_y_exige_iniciar(usuarios):
     d = _nuevo(6)
     usuarios.insertar(d)
     unidad.confirmar()
-    assert usuarios.existe(d.id)
+    assert usuarios._existe(d.id)

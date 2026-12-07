@@ -44,10 +44,9 @@ describe('formulario de datos personales', () => {
     const f = crearFormPersonal();
     expect(f.invalid).toBe(true);
     expect(f.controls.nombre.hasError('required')).toBe(true);
-    expect(f.controls.codigoDistribuidor.valid).toBe(true);
   });
 
-  it('arma el bloque sin el código de distribuidor si no se pide o está vacío', () => {
+  it('arma DatosPerfil con el correo de la identidad y el sitio en minúsculas', () => {
     const f = crearFormPersonal();
     f.patchValue({
       nombre: ' Laura Gómez ',
@@ -56,14 +55,14 @@ describe('formulario de datos personales', () => {
       ciudadResidencia: 'Sogamoso',
       codigoPostalResidencia: '152210',
       sitio: 'CafeDeBoyaca',
-      codigoDistribuidor: ' dis-andes1 ',
     });
     expect(f.valid).toBe(true);
-    const sin = leerPersonal(f, false);
-    expect(sin.codigoDistribuidor).toBeUndefined();
-    expect(sin.sitio).toBe('cafedeboyaca');
-    expect(sin.nombre).toBe('Laura Gómez');
-    expect(leerPersonal(f, true).codigoDistribuidor).toBe('DIS-ANDES1');
+    const perfil = leerPersonal(f, 'laura@correo.co');
+    expect(perfil.sitio).toBe('cafedeboyaca');
+    expect(perfil.nombre).toBe('Laura Gómez');
+    expect(perfil.correo).toBe('laura@correo.co');
+    expect(perfil.plataforma).toBe('UNIX');
+    expect('codigoDistribuidor' in perfil).toBe(false);
   });
 });
 

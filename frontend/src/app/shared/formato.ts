@@ -1,5 +1,3 @@
-import { DetalleDTO } from '../core/api/dto';
-
 const MESES = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
 
 /** "2027-09-14" → "14 sep 2027" */
@@ -13,17 +11,6 @@ export function fechaCorta(iso: string): string {
 export function vencimientoCorto(iso: string): string {
   const m = /^(\d{4})-(\d{2})-\d{2}/.exec(iso);
   return m ? `${m[2]}/${m[1].slice(2)}` : iso;
-}
-
-/** `DetalleDTO.campos` ("clave: valor") → objeto. Una clave repetida conserva la última. */
-export function camposDeDetalle(detalle: DetalleDTO): Record<string, string> {
-  const salida: Record<string, string> = {};
-  for (const campo of detalle.campos) {
-    const i = campo.indexOf(':');
-    if (i < 0) continue;
-    salida[campo.slice(0, i).trim()] = campo.slice(i + 1).trim();
-  }
-  return salida;
 }
 
 export const primerNombre = (nombre: string): string => nombre.trim().split(/\s+/)[0] ?? '';

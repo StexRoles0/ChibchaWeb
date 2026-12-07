@@ -1,47 +1,33 @@
-import { ResultadoMigracionDTO } from '../dto';
 import { ALGORITMOS } from '../contingencia.api';
+import { LogSimulacion, ReporteMigracion, ResultadoMigracion, ResultadoSimulacion } from '../dto';
 import { guardar, leer } from './almacen';
-import { contingenciaActiva, estadoInvalido, exigirOperacion, noEncontrado } from './comun';
+import { exigirOperacion, noEncontrado, operacionFallida, operacionOk } from './comun';
 import { fallaForzada } from './estado';
-import { ManejadorSim, validacion } from './tipos';
+import { ManejadorSim } from './tipos';
 
 // ---- Contingencia (RT04) ----
 
-interface EventoRespaldo {
-  id: number;
-  tipoEvento: string;
-  algoritmo: string;
-}
+/** Eventos pendientes en el respaldo (la pantalla no los lista: D-18). Hay 3 de ejemplo. */
+const pendientes = (): number => leer('respaldo.v2', 3);
 
-/** Los tres eventos del mockup M-20, con el tipo técnico (`Agregado.operacion`) del backend. */
-const EVENTOS_INICIALES: EventoRespaldo[] = [
-  { id: 1, tipoEvento: 'Suscripcion.registrar_pago', algoritmo: 'AES' },
-  { id: 2, tipoEvento: 'SolicitudDominio.insertar', algoritmo: 'AES' },
-  { id: 3, tipoEvento: 'Comision.registrar_cheque', algoritmo: 'ChaCha20' },
-];
-
-const respaldo = (): EventoRespaldo[] => leer('respaldo', EVENTOS_INICIALES);
-const algoritmoActivo = (): string => leer('algoritmo', 'AES');
-
-/** Una escritura que devolvió 503 deja su evento en el respaldo, cifrado con el algoritmo activo. */
-export function agregarRespaldo(tipoEvento: string): void {
-  const lista = respaldo();
-  guardar('respaldo', [
-    ...lista,
-    { id: Math.max(0, ...lista.map((e) => e.id)) + 1, tipoEvento, algoritmo: algoritmoActivo() },
-  ]);
+/** Una escritura que quedó respaldada (202) suma un evento pendiente. */
+export function agregarRespaldo(): void {
+  guardar('respaldo.v2', pendientes() + 1);
 }
 
 // ---- Migración (CU-MIG-01) ----
 
-type EstadoProceso = 'CREADA' | 'SIMULADA' | 'APROBADA' | 'EJECUTADA' | 'REVERTIDA' | 'CANCELADA';
+type EstadoProceso = 'SIMULADA' | 'EJECUTADA' | 'REVERTIDA' | 'CANCELADA';
 
 interface ProcesoSim {
   id: number;
   estado: EstadoProceso;
+  leidos: number;
   validos: number;
   invalidos: number;
   entradas: string[];
+  migrados: number;
+  fechaFin?: string;
 }
 
 /** Log de la simulación sobre los registros legados de ejemplo (clientes, hosting y pagos). */
@@ -51,6 +37,7 @@ function entradasSimuladas(): string[] {
     const id = `CL-${String(i).padStart(4, '0')}`;
     if (i === 4) e.push(`ERROR|CLIENTE|${id}|Dirección: la línea es obligatoria`);
     else if (i === 7) e.push(`ERROR|CLIENTE|${id}|Tarjeta: la tarjeta está vencida`);
+    else if (i === 2) e.push(`ADVERTENCIA|CLIENTE|${id}|Sin teléfono registrado`);
     else e.push(`INFO|CLIENTE|${id}|Registro válido`);
   }
   for (let i = 1; i <= 6; i++) {
@@ -66,7 +53,7 @@ function entradasSimuladas(): string[] {
   return e;
 }
 
-const procesos = (): ProcesoSim[] => leer('migraciones', []);
+const procesos = (): ProcesoSim[] => leer('migraciones.v2', []);
 
 function proceso(id: number): ProcesoSim {
   const p = procesos().find((x) => x.id === id);
@@ -76,7 +63,7 @@ function proceso(id: number): ProcesoSim {
 
 function guardarProceso(p: ProcesoSim): void {
   guardar(
-    'migraciones',
+    'migraciones.v2',
     procesos().map((x) => (x.id === p.id ? p : x)),
   );
 }
@@ -84,80 +71,149 @@ function guardarProceso(p: ProcesoSim): void {
 export const adminSimulado: ManejadorSim = (p) => {
   const clave = `${p.metodo} ${p.ruta}`;
 
-  if (clave === 'GET /contingencia/pendientes') {
-    exigirOperacion('GESTIONAR_CONTINGENCIA');
-    return {
-      estado: 200,
-      cuerpo: respaldo().map((e) => ({
-        id: e.id,
-        titulo: e.tipoEvento,
-        subtitulo: e.algoritmo,
-        estado: 'PENDIENTE',
-      })),
-    };
-  }
   if (clave === 'PUT /contingencia/algoritmo') {
     exigirOperacion('GESTIONAR_CONTINGENCIA');
     const nombre = (p.cuerpo as { nombre?: unknown } | null)?.nombre;
     if (!(ALGORITMOS as readonly unknown[]).includes(nombre)) {
-      throw validacion('nombre', 'El algoritmo no está admitido.');
+      return { estado: 200, cuerpo: operacionFallida('El algoritmo no está admitido.') };
     }
     guardar('algoritmo', nombre);
-    return { estado: 204 };
+    return {
+      estado: 200,
+      cuerpo: operacionOk(
+        `Algoritmo aplicado: ${nombre}. Los registros pendientes se volvieron a cifrar.`,
+      ),
+    };
   }
   if (clave === 'POST /contingencia/sincronizacion') {
     exigirOperacion('GESTIONAR_CONTINGENCIA');
-    // RN-30: si la base sigue caída no se sincroniza nada y el respaldo no se vacía.
-    if (fallaForzada() === 'contingencia') throw contingenciaActiva();
-    const n = respaldo().length;
-    guardar('respaldo', []);
-    return { estado: 200, cuerpo: { sincronizados: n } };
+    // RN-37: si la base sigue caída no se sincroniza nada y el respaldo no se vacía.
+    if (fallaForzada() === 'contingencia') {
+      return {
+        estado: 200,
+        cuerpo: operacionFallida('La base de datos sigue sin responder; el respaldo se conserva.'),
+      };
+    }
+    const n = pendientes();
+    guardar('respaldo.v2', 0);
+    return {
+      estado: 200,
+      cuerpo: operacionOk(
+        n === 0
+          ? 'No había eventos pendientes en el respaldo.'
+          : `Se sincronizaron ${n} ${n === 1 ? 'evento' : 'eventos'}. El respaldo quedó al día.`,
+      ),
+    };
   }
 
-  if (clave === 'POST /migraciones') {
+  if (clave === 'POST /migraciones/simulacion') {
     exigirOperacion('MIGRAR_DATOS');
     const lista = procesos();
     const entradas = entradasSimuladas();
+    const invalidos = entradas.filter((x) => x.startsWith('ERROR|')).length;
     const nuevo: ProcesoSim = {
       id: Math.max(0, ...lista.map((x) => x.id)) + 1,
       estado: 'SIMULADA',
-      invalidos: entradas.filter((x) => x.startsWith('ERROR|')).length,
-      validos: entradas.filter((x) => !x.startsWith('ERROR|')).length,
+      leidos: entradas.length,
+      validos: entradas.length - invalidos,
+      invalidos,
       entradas,
+      migrados: 0,
     };
-    guardar('migraciones', [...lista, nuevo]);
-    const cuerpo: ResultadoMigracionDTO = {
+    guardar('migraciones.v2', [...lista, nuevo]);
+    const cuerpo: ResultadoSimulacion = {
       idProceso: nuevo.id,
-      validos: nuevo.validos,
-      invalidos: nuevo.invalidos,
-      entradas,
+      exito: true,
+      registrosLeidos: nuevo.leidos,
     };
     return { estado: 201, cuerpo };
   }
 
-  const m = /^\/migraciones\/(\d+)\/(confirmacion|cancelacion)$/.exec(p.ruta);
-  if (m && p.metodo === 'POST') {
-    exigirOperacion('MIGRAR_DATOS');
-    const proc = proceso(Number(m[1]));
-    if (m[2] === 'confirmacion') {
-      // RN-25: solo se confirma una migración simulada; dos veces o sin simular es un 409.
-      if (proc.estado !== 'SIMULADA') {
-        throw estadoInvalido(
-          `La migración está ${proc.estado.toLowerCase()} y no se puede confirmar.`,
-        );
-      }
-      // RN-27: si alguna escritura falla, todo se revierte.
-      const estado: EstadoProceso = fallaForzada() === 'migracion' ? 'REVERTIDA' : 'EJECUTADA';
-      guardarProceso({ ...proc, estado });
-      return { estado: 200, cuerpo: { estado } };
+  const m = /^\/migraciones\/(\d+)\/(log|ejecucion|reporte|cancelacion)$/.exec(p.ruta);
+  if (!m) return undefined;
+  exigirOperacion('MIGRAR_DATOS');
+  const proc = proceso(Number(m[1]));
+
+  if (m[2] === 'log' && p.metodo === 'GET') {
+    const cuerpo: LogSimulacion = {
+      registrosValidos: proc.validos,
+      registrosInvalidos: proc.invalidos,
+      entradas: proc.entradas,
+    };
+    return { estado: 200, cuerpo };
+  }
+
+  if (m[2] === 'ejecucion' && p.metodo === 'POST') {
+    // Solo se ejecuta una migración simulada (RN-33).
+    if (proc.estado !== 'SIMULADA') {
+      const cuerpo: ResultadoMigracion = {
+        exito: false,
+        estado: proc.estado === 'EJECUTADA' ? 'EJECUTADA' : 'CANCELADA',
+        registrosMigrados: 0,
+        causa: `La migración está ${proc.estado.toLowerCase()} y no se puede ejecutar.`,
+      };
+      return { estado: 200, cuerpo };
     }
-    if (proc.estado !== 'CREADA' && proc.estado !== 'SIMULADA') {
-      throw estadoInvalido(
-        `La migración está ${proc.estado.toLowerCase()} y no se puede cancelar.`,
-      );
+    // RN-34: si alguna escritura falla, todo se revierte.
+    if (fallaForzada() === 'migracion') {
+      guardarProceso({
+        ...proc,
+        estado: 'REVERTIDA',
+        entradas: [
+          ...proc.entradas,
+          'ERROR|MIGRACION|-|Un correo ya existe en la base de datos; se revirtió todo.',
+        ],
+      });
+      const cuerpo: ResultadoMigracion = {
+        exito: false,
+        estado: 'REVERTIDA',
+        registrosMigrados: 0,
+        causa: 'Un correo ya existe en la base de datos; se revirtió todo.',
+      };
+      return { estado: 200, cuerpo };
+    }
+    guardarProceso({
+      ...proc,
+      estado: 'EJECUTADA',
+      migrados: proc.validos,
+      fechaFin: new Date().toISOString(),
+    });
+    const cuerpo: ResultadoMigracion = {
+      exito: true,
+      estado: 'EJECUTADA',
+      registrosMigrados: proc.validos,
+    };
+    return { estado: 200, cuerpo };
+  }
+
+  if (m[2] === 'reporte' && p.metodo === 'GET') {
+    if (proc.estado !== 'EJECUTADA') throw noEncontrado('El reporte de la migración');
+    const de = (tipo: string) =>
+      proc.entradas.filter((e) => e.split('|')[1] === tipo && !e.startsWith('ERROR|')).length;
+    const cuerpo: ReporteMigracion = {
+      idProceso: proc.id,
+      clientesMigrados: de('CLIENTE'),
+      suscripcionesMigradas: de('HOSTING'),
+      pagosMigrados: de('PAGO'),
+      fechaFin: proc.fechaFin ?? new Date().toISOString(),
+    };
+    return { estado: 200, cuerpo };
+  }
+
+  if (m[2] === 'cancelacion' && p.metodo === 'POST') {
+    if (proc.estado !== 'SIMULADA') {
+      return {
+        estado: 200,
+        cuerpo: operacionFallida(
+          `La migración está ${proc.estado.toLowerCase()} y no se puede cancelar.`,
+        ),
+      };
     }
     guardarProceso({ ...proc, estado: 'CANCELADA' });
-    return { estado: 200, cuerpo: { estado: 'CANCELADA' } };
+    return {
+      estado: 200,
+      cuerpo: operacionOk('Migración cancelada; el log se conserva y no se escribió ningún dato.'),
+    };
   }
   return undefined;
 };

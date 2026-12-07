@@ -43,29 +43,40 @@ describe('interceptores', () => {
     expect(nav).toHaveBeenCalledWith('/acceso');
   });
 
-  it('503 CONTINGENCIA activa el banner y entrega ErrorApi', () => {
+  it('503 SERVICIO_NO_DISPONIBLE activa el banner y entrega ErrorApi', () => {
     let error: unknown;
-    http.post('/api/v1/tickets', {}).subscribe({ error: (e) => (error = e) });
+    http.get('/api/v1/consultas/CLIENTE').subscribe({ error: (e) => (error = e) });
+    ctrl
+      .expectOne('/api/v1/consultas/CLIENTE')
+      .flush({ codigo: 'SERVICIO_NO_DISPONIBLE', mensaje: 'm' }, { status: 503, statusText: 'x' });
+    const c = TestBed.inject(ContingenciaStore);
+    expect(c.activa()).toBe(true);
+    expect(c.texto()).toBe('Servicio no disponible, intenta más tarde.');
+    expect(error).toMatchObject({ codigo: 'SERVICIO_NO_DISPONIBLE', estado: 503 });
+  });
+
+  it('202 (enContingencia) muestra "solicitud recibida" sin tratarlo como error', () => {
+    let cuerpo: unknown;
+    http.post('/api/v1/tickets', {}).subscribe((r) => (cuerpo = r));
     ctrl
       .expectOne('/api/v1/tickets')
-      .flush({ codigo: 'CONTINGENCIA', mensaje: 'm' }, { status: 503, statusText: 'x' });
-    expect(TestBed.inject(ContingenciaStore).activa()).toBe(true);
-    expect(error).toMatchObject({ codigo: 'CONTINGENCIA', estado: 503 });
+      .flush({ exito: true, mensaje: 'm', enContingencia: true }, { status: 202, statusText: 'x' });
+    const c = TestBed.inject(ContingenciaStore);
+    expect(c.activa()).toBe(true);
+    expect(c.texto()).toBe('Solicitud recibida; se confirmará en breve.');
+    expect(cuerpo).toMatchObject({ enContingencia: true });
   });
 
-  it('422 conserva el campo para mostrarlo bajo el input', () => {
-    let error: unknown;
-    http.post('/api/v1/auth/registro', {}).subscribe({ error: (e) => (error = e) });
+  it('403 SIN_PERMISO manda a /no-autorizado', () => {
+    const nav = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
+    http.get('/api/v1/consultas/CLIENTE').subscribe({ error: () => undefined });
     ctrl
-      .expectOne('/api/v1/auth/registro')
-      .flush(
-        { codigo: 'VALIDACION', mensaje: 'La tarjeta está vencida', campo: 'vencimiento' },
-        { status: 422, statusText: 'x' },
-      );
-    expect(error).toMatchObject({ campo: 'vencimiento', mensaje: 'La tarjeta está vencida' });
+      .expectOne('/api/v1/consultas/CLIENTE')
+      .flush({ codigo: 'SIN_PERMISO', mensaje: 'x' }, { status: 403, statusText: 'x' });
+    expect(nav).toHaveBeenCalledWith('/no-autorizado');
   });
 
-  it('el callback OAuth no redirige: lo maneja su pantalla (401 y 403 USUARIO_INACTIVO)', () => {
+  it('el callback OAuth no redirige: lo maneja su pantalla (401, 403 USUARIO_INACTIVO y ACCESO_BLOQUEADO)', () => {
     const nav = vi.spyOn(TestBed.inject(Router), 'navigateByUrl').mockResolvedValue(true);
     const errores: unknown[] = [];
     http.post('/api/v1/auth/oauth/callback', {}).subscribe({ error: (e) => errores.push(e) });
@@ -76,10 +87,15 @@ describe('interceptores', () => {
     ctrl
       .expectOne('/api/v1/auth/oauth/callback')
       .flush({ codigo: 'USUARIO_INACTIVO', mensaje: 'y' }, { status: 403, statusText: 'x' });
+    http.post('/api/v1/auth/oauth/callback', {}).subscribe({ error: (e) => errores.push(e) });
+    ctrl
+      .expectOne('/api/v1/auth/oauth/callback')
+      .flush({ codigo: 'ACCESO_BLOQUEADO', mensaje: 'z' }, { status: 403, statusText: 'x' });
     expect(nav).not.toHaveBeenCalled();
     expect(errores).toMatchObject([
       { codigo: 'AUTORIZACION_FALLIDA' },
       { codigo: 'USUARIO_INACTIVO' },
+      { codigo: 'ACCESO_BLOQUEADO', estado: 403 },
     ]);
   });
 });

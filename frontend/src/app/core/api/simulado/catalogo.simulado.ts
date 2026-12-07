@@ -1,24 +1,48 @@
-import { ResumenDTO } from '../dto';
+import { consultaDe } from './comun';
 import { ManejadorSim } from './tipos';
 
+export interface PaqueteSim {
+  id: number;
+  nombre: string;
+  tarifa: string;
+  descripcion: string;
+}
+export interface PlanSim {
+  id: number;
+  nombre: string;
+  meses: number;
+  descuento: string;
+}
+
 /** Datos de `schema.sql` (tarifas de reglas-negocio.md). */
-export const PAQUETES_SIM: ResumenDTO[] = [
-  { id: 1, titulo: 'Chibcha-Plata', subtitulo: '5.00', estado: 'ACTIVO' },
-  { id: 2, titulo: 'Chibcha-Oro', subtitulo: '10.00', estado: 'ACTIVO' },
-  { id: 3, titulo: 'Chibcha-Platino', subtitulo: '20.00', estado: 'ACTIVO' },
+export const PAQUETES_SIM: PaqueteSim[] = [
+  { id: 1, nombre: 'Chibcha-Plata', tarifa: '5.00', descripcion: 'Para sitios pequeños' },
+  { id: 2, nombre: 'Chibcha-Oro', tarifa: '10.00', descripcion: 'Para negocios en crecimiento' },
+  { id: 3, nombre: 'Chibcha-Platino', tarifa: '20.00', descripcion: 'Para alto tráfico' },
 ];
 
-/** subtitulo = "meses|descuento" */
-export const PLANES_SIM: ResumenDTO[] = [
-  { id: 1, titulo: 'Mensual', subtitulo: '1|0.00', estado: 'ACTIVO' },
-  { id: 2, titulo: 'Trimestral', subtitulo: '3|0.05', estado: 'ACTIVO' },
-  { id: 3, titulo: 'Semestral', subtitulo: '6|0.10', estado: 'ACTIVO' },
-  { id: 4, titulo: 'Anual', subtitulo: '12|0.15', estado: 'ACTIVO' },
+export const PLANES_SIM: PlanSim[] = [
+  { id: 1, nombre: 'Mensual', meses: 1, descuento: '0.00' },
+  { id: 2, nombre: 'Trimestral', meses: 3, descuento: '0.05' },
+  { id: 3, nombre: 'Semestral', meses: 6, descuento: '0.10' },
+  { id: 4, nombre: 'Anual', meses: 12, descuento: '0.15' },
 ];
 
 export const catalogoSimulado: ManejadorSim = (p) => {
   if (p.metodo !== 'GET') return undefined;
-  if (p.ruta === '/catalogo/paquetes') return { estado: 200, cuerpo: PAQUETES_SIM };
-  if (p.ruta === '/catalogo/planes') return { estado: 200, cuerpo: PLANES_SIM };
+  if (p.ruta === '/catalogo/paquetes') {
+    return {
+      estado: 200,
+      cuerpo: consultaDe(
+        PAQUETES_SIM.map((x) => `${x.id}|${x.nombre}|${x.tarifa}|${x.descripcion}`),
+      ),
+    };
+  }
+  if (p.ruta === '/catalogo/planes') {
+    return {
+      estado: 200,
+      cuerpo: consultaDe(PLANES_SIM.map((x) => `${x.id}|${x.nombre}|${x.meses}|${x.descuento}`)),
+    };
+  }
   return undefined;
 };

@@ -1,11 +1,11 @@
 import { TestBed } from '@angular/core/testing';
 import { provideRouter, Router, UrlTree } from '@angular/router';
-import { ResultadoAccesoDTO } from './api/dto';
+import { ResultadoConsultaUsuario } from './api/dto';
 import { USUARIOS_SIMULADOS } from './api/simulado/sesiones';
 import { SesionStore } from './auth/sesion.store';
-import { autenticado, esCliente, identidadPendiente, operacion, sinSesion } from './guardas';
+import { autenticado, esCliente, identidadPendiente, operacion, rol, sinSesion } from './guardas';
 
-function ejecutar(guarda: ReturnType<typeof operacion>, sesion: ResultadoAccesoDTO | null) {
+function ejecutar(guarda: ReturnType<typeof operacion>, sesion: ResultadoConsultaUsuario | null) {
   TestBed.resetTestingModule();
   TestBed.configureTestingModule({ providers: [provideRouter([])] });
   TestBed.inject(SesionStore).establecer(sesion);
@@ -38,5 +38,12 @@ describe('guardas', () => {
     const g = operacion('MIGRAR_DATOS');
     expect(ejecutar(g, USUARIOS_SIMULADOS.admin)).toBe(true);
     expect(ejecutar(g, USUARIOS_SIMULADOS.gestion)).toBe('/no-autorizado');
+  });
+
+  it('rol exige el rol del empleado (M-16 es solo del administrador)', () => {
+    const g = rol('Administrador');
+    expect(ejecutar(g, USUARIOS_SIMULADOS.admin)).toBe(true);
+    expect(ejecutar(g, USUARIOS_SIMULADOS.gestion)).toBe('/no-autorizado');
+    expect(ejecutar(g, null)).toBe('/acceso');
   });
 });

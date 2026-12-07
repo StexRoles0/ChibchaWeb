@@ -1,34 +1,26 @@
-import {
-  ChangeDetectionStrategy,
-  Component,
-  computed,
-  inject,
-  OnInit,
-  signal,
-} from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
-import { ClientesApi } from '../../core/api/clientes.api';
-import { ResumenDTO } from '../../core/api/dto';
+import { DatosTicket } from '../../core/api/dto';
 import { SoporteApi } from '../../core/api/soporte.api';
 import { SesionStore } from '../../core/auth/sesion.store';
 import { ErrorApi } from '../../core/errores';
+import { ERROR_GENERAL, erroresPorCampo } from '../../core/resultados';
 import { Campo, OpcionCampo } from '../../shared/campo';
-import { campoDelError, ErroresCampo } from '../../shared/errores-formulario';
-import { EtiquetaEstado } from '../../shared/etiqueta-estado';
-import { CATEGORIAS_TICKET, etiquetaCategoria } from '../../shared/categoria-ticket';
+import { CATEGORIAS_TICKET } from '../../shared/categoria-ticket';
+import { ErroresCampo } from '../../shared/errores-formulario';
 import { noVacio } from '../../shared/formularios/validadores';
-import { CeldaTabla, ColumnaTabla, Tabla } from '../../shared/tabla';
 
 /**
- * M-10 · Reportar una novedad (CU-SOP-01). Pantalla compartida: el cliente elige además el sitio
- * afectado (`GET /clientes/me/sitios`, P-06); los empleados no. Abajo, `GET /tickets/mios`.
+ * M-10 · Reportar una novedad (CU-SOP-01). Pantalla compartida por todos los roles: categoría y
+ * descripción (sin sitio afectado, D-20). `validacion` → `POST /tickets`. Sin tabla de tickets
+ * propios (P-01 → D-18).
  */
 @Component({
   selector: 'app-reportar-novedad',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ReactiveFormsModule, RouterLink, Campo, Tabla, CeldaTabla, EtiquetaEstado],
+  imports: [ReactiveFormsModule, RouterLink, Campo],
   template: `
     <section class="pagina">
       <div>
@@ -47,18 +39,6 @@ import { CeldaTabla, ColumnaTabla, Tabla } from '../../shared/tabla';
             [control]="form.controls.categoria"
             [errorServidor]="errores.de('categoria')"
           />
-          @if (esCliente()) {
-            <app-campo
-              nombre="idSitio"
-              etiqueta="Sitio afectado (opcional)"
-              tipo="select"
-              opcionVacia="Ninguno en particular"
-              [opciones]="sitios()"
-              [control]="form.controls.idSitio"
-              [errorServidor]="errores.de('idSitio')"
-              [ayuda]="errorSitios() ?? ''"
-            />
-          }
           <app-campo
             nombre="descripcion"
             etiqueta="Describe el problema"
@@ -69,10 +49,19 @@ import { CeldaTabla, ColumnaTabla, Tabla } from '../../shared/tabla';
             [errorServidor]="errores.de('descripcion')"
           />
 
-          @if (creado(); as id) {
-            <div class="aviso exito" role="status">
-              Ticket <strong>#{{ id }}</strong> registrado. Quedó abierto en el nivel de soporte
-              inicial.
+          @if (creado(); as c) {
+            <div
+              class="aviso"
+              [class.exito]="c.numero !== null"
+              [class.contingencia]="c.numero === null"
+              role="status"
+            >
+              @if (c.numero !== null) {
+                Ticket <strong>#{{ c.numero }}</strong> registrado. Quedó abierto en el nivel de
+                soporte inicial.
+              } @else {
+                {{ c.mensaje }}
+              }
             </div>
           }
           @if (errorGeneral(); as e) {
@@ -83,51 +72,12 @@ import { CeldaTabla, ColumnaTabla, Tabla } from '../../shared/tabla';
             {{ enviando() ? 'Enviando…' : 'Enviar ticket' }}
           </button>
         </form>
-
-        <div class="tarjeta sin-relleno">
-          <h2 class="titulo-tabla">Mis tickets</h2>
-          @if (errorLista(); as e) {
-            <div class="aviso error margen" role="alert">
-              <p>{{ e }}</p>
-              <button type="button" class="boton secundario" (click)="cargar()">Reintentar</button>
-            </div>
-          } @else if (cargando() && filas().length === 0) {
-            <p class="cargando" role="status">Cargando tus tickets…</p>
-          } @else {
-            <app-tabla
-              [columnas]="columnasTabla"
-              [filas]="filas()"
-              descripcion="Mis tickets"
-              textoVacio="Todavía no has reportado ninguna novedad."
-            >
-              <ng-template appCelda let-fila let-columna="columna">
-                @switch (columna.clave) {
-                  @case ('id') {
-                    #{{ fila.id }}
-                  }
-                  @case ('titulo') {
-                    {{ tipo(fila.titulo) }}
-                  }
-                  @case ('estado') {
-                    <app-etiqueta-estado [estado]="fila.estado" />
-                  }
-                  @default {
-                    {{ fila[columna.clave] }}
-                  }
-                }
-              </ng-template>
-            </app-tabla>
-          }
-        </div>
       </div>
     </section>
   `,
   styles: `
     .columnas {
-      display: grid;
-      grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
-      gap: 28px;
-      align-items: start;
+      max-width: 640px;
     }
     form.tarjeta {
       display: flex;
@@ -138,26 +88,10 @@ import { CeldaTabla, ColumnaTabla, Tabla } from '../../shared/tabla';
     .ancho {
       width: 100%;
     }
-    .titulo-tabla {
-      padding: 20px 24px 16px;
-    }
-    .margen {
-      margin: 0 24px 24px;
-    }
-    .cargando {
-      padding: 24px;
-      color: var(--tinta-2);
-    }
-    @media (max-width: 1100px) {
-      .columnas {
-        grid-template-columns: minmax(0, 1fr);
-      }
-    }
   `,
 })
-export class ReportarNovedad implements OnInit {
+export class ReportarNovedad {
   private readonly soporte = inject(SoporteApi);
-  private readonly clientes = inject(ClientesApi);
   private readonly sesion = inject(SesionStore);
 
   protected readonly esCliente = this.sesion.esCliente;
@@ -171,7 +105,6 @@ export class ReportarNovedad implements OnInit {
       nonNullable: true,
       validators: Validators.required,
     }),
-    idSitio: new FormControl('', { nonNullable: true }),
     descripcion: new FormControl('', {
       nonNullable: true,
       validators: [Validators.required, noVacio],
@@ -179,51 +112,13 @@ export class ReportarNovedad implements OnInit {
   });
   protected readonly errores = new ErroresCampo([this.form]);
 
-  protected readonly columnasTabla: ColumnaTabla[] = [
-    { clave: 'id', titulo: 'Ticket' },
-    { clave: 'titulo', titulo: 'Tipo' },
-    { clave: 'subtitulo', titulo: 'Nivel' },
-    { clave: 'estado', titulo: 'Estado' },
-  ];
-
-  protected readonly sitios = signal<OpcionCampo[]>([]);
-  protected readonly errorSitios = signal<string | null>(null);
-  protected readonly filas = signal<ResumenDTO[]>([]);
-  protected readonly cargando = signal(true);
-  protected readonly errorLista = signal<string | null>(null);
   protected readonly enviando = signal(false);
   protected readonly errorGeneral = signal<string | null>(null);
-  protected readonly creado = signal<number | null>(null);
+  /** `numero` es `null` si la escritura quedó en contingencia (202). */
+  protected readonly creado = signal<{ numero: number | null; mensaje: string } | null>(null);
 
-  protected tipo(literal: string): string {
-    return etiquetaCategoria(literal);
-  }
-
-  ngOnInit(): void {
-    void this.cargar();
-    if (this.esCliente()) void this.cargarSitios();
+  constructor() {
     this.form.valueChanges.subscribe(() => this.creado.set(null));
-  }
-
-  private async cargarSitios(): Promise<void> {
-    try {
-      const lista = await firstValueFrom(this.clientes.sitios());
-      this.sitios.set(lista.map((s) => ({ valor: String(s.id), etiqueta: s.titulo })));
-    } catch {
-      this.errorSitios.set('No pudimos cargar tus sitios; puedes enviar el ticket sin elegir uno.');
-    }
-  }
-
-  protected async cargar(): Promise<void> {
-    this.cargando.set(true);
-    this.errorLista.set(null);
-    try {
-      this.filas.set(await firstValueFrom(this.soporte.mios()));
-    } catch (e) {
-      this.errorLista.set((e as ErrorApi).mensaje);
-    } finally {
-      this.cargando.set(false);
-    }
   }
 
   protected async enviar(): Promise<void> {
@@ -237,21 +132,29 @@ export class ReportarNovedad implements OnInit {
     this.enviando.set(true);
     try {
       const v = this.form.getRawValue();
-      const r = await firstValueFrom(
-        this.soporte.crear({
-          categoria: v.categoria,
-          descripcion: v.descripcion.trim(),
-          ...(this.esCliente() && v.idSitio ? { idSitio: Number(v.idSitio) } : {}),
-        }),
-      );
-      this.form.reset({ categoria: v.categoria, idSitio: '', descripcion: '' });
-      this.creado.set(r.id);
-      await this.cargar();
+      const datos = {
+        categoria: v.categoria as DatosTicket['categoria'],
+        descripcion: v.descripcion.trim(),
+      };
+      const validacion = await firstValueFrom(this.soporte.validarTicket(datos));
+      if (!validacion.valido) {
+        const e = erroresPorCampo(validacion.errores);
+        this.errores.fijarTodos(e);
+        this.errorGeneral.set(e[ERROR_GENERAL] ?? null);
+        return;
+      }
+      const r = await firstValueFrom(this.soporte.registrarTicket(datos));
+      if (!r.exito) {
+        this.errorGeneral.set(r.mensaje);
+        return;
+      }
+      this.form.reset({ categoria: v.categoria, descripcion: '' });
+      this.creado.set({
+        numero: r.enContingencia ? null : (r.idGenerado ?? null),
+        mensaje: r.mensaje,
+      });
     } catch (e) {
-      const err = e as ErrorApi;
-      const campo = campoDelError(err);
-      if (campo && campo in this.form.controls) this.errores.fijar(campo, err.mensaje);
-      else if (err.codigo !== 'CONTINGENCIA') this.errorGeneral.set(err.mensaje);
+      this.errorGeneral.set((e as ErrorApi).mensaje);
     } finally {
       this.enviando.set(false);
     }

@@ -52,16 +52,14 @@ export function datosRegistro(parcial: Partial<DatosRegistro> = {}): DatosRegist
   };
 }
 
-/** M-02: completa los datos del paso 1 (el nombre ya llega lleno) y pulsa *Continuar*. */
+/** M-02: completa los datos del paso 1 (nombre y correo llegan llenos y no se editan) y pulsa *Continuar*. */
 export async function llenarPaso1(page: Page, d: DatosRegistro): Promise<void> {
-  await page.getByLabel('Nombre completo').fill(d.nombre);
   await page.getByLabel('Teléfono').fill(d.telefono);
   await page.getByLabel('Dirección de residencia').fill('Calle 10 # 5-20');
   await page.getByLabel('Ciudad de residencia').fill('Sogamoso');
   await page.getByLabel('Código postal').fill('152210');
-  await page.getByLabel('Sitio web a hospedar').fill(d.sitio);
+  await page.getByLabel('Sitio web').fill(d.sitio);
   await page.getByLabel('Plataforma').selectOption({ index: 1 });
-  if (d.codigoDistribuidor) await page.getByLabel(/Código de distribuidor/).fill(d.codigoDistribuidor);
   await page.getByRole('button', { name: 'Continuar' }).click();
 }
 
@@ -73,9 +71,13 @@ export async function llenarPaso2(page: Page, d: DatosRegistro): Promise<void> {
   await page.getByRole('button', { name: 'Continuar' }).click();
 }
 
-/** M-04: dirección de facturación, tarjeta y *Crear cuenta*. */
+/** M-04: dirección de facturación, tarjeta, código de distribuidor (opcional; se verifica al salir del campo) y *Crear cuenta*. */
 export async function llenarPaso3(page: Page, d: DatosRegistro): Promise<void> {
   await expect(page).toHaveURL(/\/registro\/pago$/);
+  if (d.codigoDistribuidor) {
+    await page.getByLabel(/Código de distribuidor/).fill(d.codigoDistribuidor);
+    await page.getByLabel(/Código de distribuidor/).blur();
+  }
   await page.getByLabel('Número de tarjeta').fill(d.tarjeta);
   await page.getByLabel('Vencimiento').fill('12/30');
   await page.getByLabel('Código de seguridad').fill('123');
@@ -94,6 +96,16 @@ export async function registrarCliente(page: Page, parcial: Partial<DatosRegistr
   return d;
 }
 
+/** CLI-02 por la interfaz: abre M-08, verifica el correo registrado y elimina la cuenta (termina en M-01). */
+export async function eliminarCuentaPorUi(page: Page, correo: string): Promise<void> {
+  await page.goto('/cliente/perfil/eliminar');
+  const dialogo = page.getByRole('dialog', { name: 'Eliminar tu cuenta' });
+  await dialogo.getByLabel(/Escribe tu correo registrado/).fill(correo);
+  await dialogo.getByRole('button', { name: 'Verificar' }).click();
+  await dialogo.getByRole('button', { name: 'Eliminar mi cuenta' }).click();
+  await expect(page).toHaveURL(/\/acceso$/);
+}
+
 /** Texto del contenido principal (sin el menú ni la barra superior). */
 export function principal(page: Page) {
   return page.locator('main#contenido');
@@ -106,15 +118,18 @@ export async function cabecerasApi(page: Page): Promise<Record<string, string>> 
   return { 'X-CSRFToken': csrf, 'Content-Type': 'application/json' };
 }
 
-/** Crea un empleado por API con la sesión actual (preparación de datos, no el CU bajo prueba). Devuelve el id. */
+/** Crea un empleado por API con la sesión actual (preparación de datos, no el CU bajo prueba). Devuelve el id (`idGenerado`). */
 export async function crearEmpleadoApi(page: Page, correo: string, documento: string, nombre = 'Empleado Preparado'): Promise<number> {
-  const roles = await (await page.request.get('/api/v1/catalogo/roles')).json();
+  const roles = await (await page.request.get('/api/v1/catalogo/roles')).json(); // ResultadoConsulta: "id|nombre"
+  const idCargo = Number(String(roles.registros[0]).split('|')[0]);
   const r = await page.request.post('/api/v1/empleados', {
     headers: await cabecerasApi(page),
-    data: { nombre, documento, correo, telefono: '3001112233', idRol: roles[0].id },
+    data: { nombre, documento, correo, telefono: '3001112233', idCargo },
   });
   expect(r.status()).toBe(201);
-  return (await r.json()).id;
+  const cuerpo = await r.json();
+  expect(cuerpo.exito).toBe(true);
+  return cuerpo.idGenerado;
 }
 
 /** Menú lateral (docs/ui.md): se usa para no confundir sus enlaces con los atajos del contenido. */
@@ -122,14 +137,17 @@ export function menu(page: Page) {
   return page.getByRole('navigation', { name: 'Menú principal' });
 }
 
-/** Crea un distribuidor por API con la sesión de Gestión (preparación de datos). Devuelve id y código. */
+/** Crea un distribuidor por API con la sesión de Gestión (preparación de datos). Devuelve id y código (el código se lee del detalle). */
 export async function crearDistribuidorApi(page: Page, correo: string, documento: string, nombre: string): Promise<{ id: number; codigo: string }> {
   const r = await page.request.post('/api/v1/distribuidores', {
     headers: await cabecerasApi(page),
     data: { nombre, documento, correo, telefono: '3010000000' },
   });
   expect(r.status()).toBe(201);
-  return r.json();
+  const id = (await r.json()).idGenerado as number;
+  const detalle = await (await page.request.get(`/api/v1/consultas/DISTRIBUIDOR/${id}`)).json();
+  const linea = (detalle.detalleRegistro as string[]).find((l) => l.startsWith('codigo:'))!;
+  return { id, codigo: linea.slice('codigo:'.length).trim() };
 }
 
 /** Registra un ticket por API con la sesión actual (preparación de datos). Devuelve el id. */
@@ -139,5 +157,5 @@ export async function crearTicketApi(page: Page, categoria: string, descripcion:
     data: { categoria, descripcion },
   });
   expect(r.status()).toBe(201);
-  return (await r.json()).id;
+  return (await r.json()).idGenerado;
 }

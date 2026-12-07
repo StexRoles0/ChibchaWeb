@@ -19,17 +19,19 @@ test.describe('CU-EMP-02 Crear empleado', () => {
     await page.getByRole('button', { name: 'Guardar' }).click();
     const r = await creado;
     expect(r.status()).toBe(201);
-    expect(typeof (await r.json()).id).toBe('number');
+    const cuerpo = await r.json();
+    expect(cuerpo.exito).toBe(true);
+    expect(typeof cuerpo.idGenerado).toBe('number');
     await expect(page).toHaveURL(/\/gestion\/empleados\/\d+$/); // va al detalle (M-14)
     await expect(page.getByRole('heading', { name: `Empleado Nuevo ${u}` })).toBeVisible();
 
     await page.goto('/gestion/empleados');
-    await page.getByLabel('Buscar empleados').fill(`E-${u}`);
+    await page.getByLabel('Buscar empleados').fill(`E-${u}`); // busca por documento, en el frontend
     await expect(page.getByRole('row', { name: new RegExp(`Empleado Nuevo ${u}`) })).toBeVisible();
     expect(sql(`SELECT r.nombre, u.activo FROM empleado e JOIN usuario u ON u.id=e.id JOIN rol r ON r.id=e.id_rol WHERE e.documento='E-${u}'`)).toBe('Soporte|t');
   });
 
-  test('FA: correo y documento duplicados -> 409 DUPLICADO con el campo, bajo el campo correspondiente', async ({ page }) => {
+  test('FA: correo y documento duplicados -> exito=false con el mensaje sobre los botones y no se crea', async ({ page }) => {
     const u = unico();
     await ingresarComo(page, GESTION, /\/gestion$/);
     await page.goto('/gestion/empleados/nuevo');
@@ -41,18 +43,17 @@ test.describe('CU-EMP-02 Crear empleado', () => {
     let envio = page.waitForResponse((r) => r.url().endsWith('/api/v1/empleados') && r.request().method() === 'POST');
     await page.getByRole('button', { name: 'Guardar' }).click();
     let r = await envio;
-    expect(r.status()).toBe(409);
-    expect(await r.json()).toMatchObject({ codigo: 'DUPLICADO', campo: 'correo' });
-    await expect(page.locator('#correo-error')).toBeVisible();
+    expect(r.status()).toBe(200);
+    expect(await r.json()).toMatchObject({ exito: false });
+    await expect(page.getByRole('alert').filter({ hasText: /correo/i })).toBeVisible();
 
     await page.getByLabel('Correo electrónico').fill(`otro${u}@chibchaweb.co`);
     await page.getByLabel('Documento de identidad').fill('E-1001'); // documento ya existente
     envio = page.waitForResponse((x) => x.url().endsWith('/api/v1/empleados') && x.request().method() === 'POST');
     await page.getByRole('button', { name: 'Guardar' }).click();
     r = await envio;
-    expect(r.status()).toBe(409);
-    expect(await r.json()).toMatchObject({ codigo: 'DUPLICADO', campo: 'documento' });
-    await expect(page.locator('#documento-error')).toBeVisible();
+    expect(await r.json()).toMatchObject({ exito: false });
+    await expect(page.getByRole('alert').filter({ hasText: /documento/i })).toBeVisible();
     expect(sql(`SELECT count(*) FROM usuario WHERE correo='otro${u}@chibchaweb.co'`)).toBe('0');
   });
 

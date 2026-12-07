@@ -1,33 +1,33 @@
 import { computed, Injectable, signal } from '@angular/core';
 
-const TEXTO_RESPALDADA =
-  'El sistema está en modo contingencia; tu operación quedó respaldada y se aplicará al restablecerse el servicio.';
+export const TEXTO_RECIBIDA = 'Solicitud recibida; se confirmará en breve.';
+export const TEXTO_NO_DISPONIBLE = 'Servicio no disponible, intenta más tarde.';
+
+type Tipo = 'recibida' | 'no-disponible';
 
 /**
- * Estado del banner global de contingencia (503 CONTINGENCIA). Con la BD caída, solo las
- * operaciones que alcanzan a escribir quedan respaldadas; las demás (lecturas, escrituras que
- * fallan antes de escribir) no, así que el texto depende del mensaje del servidor.
+ * Estado del banner global: 202 / `enContingencia=true` (la escritura quedó respaldada) y
+ * 503 `SERVICIO_NO_DISPONIBLE` (docs/ui.md).
  */
 @Injectable({ providedIn: 'root' })
 export class ContingenciaStore {
-  private readonly _activa = signal(false);
-  private readonly _mensaje = signal<string | null>(null);
-  readonly activa = this._activa.asReadonly();
+  private readonly _tipo = signal<Tipo | null>(null);
+  readonly activa = computed(() => this._tipo() !== null);
+  readonly texto = computed(() =>
+    this._tipo() === 'no-disponible' ? TEXTO_NO_DISPONIBLE : TEXTO_RECIBIDA,
+  );
 
-  /** Texto del banner. */
-  readonly texto = computed(() => {
-    const m = this._mensaje();
-    if (!m || /respald/i.test(m)) return TEXTO_RESPALDADA;
-    const llano = m.trim().replace(/[.\s]+$/, '');
-    return `El sistema está en modo contingencia: ${llano.charAt(0).toLowerCase()}${llano.slice(1)}.`;
-  });
+  /** La escritura quedó respaldada (202). */
+  recibida(): void {
+    this._tipo.set('recibida');
+  }
 
-  activar(mensaje?: string): void {
-    this._mensaje.set(mensaje ?? null);
-    this._activa.set(true);
+  /** 503: lectura sin base de datos o respaldo imposible. */
+  noDisponible(): void {
+    this._tipo.set('no-disponible');
   }
 
   descartar(): void {
-    this._activa.set(false);
+    this._tipo.set(null);
   }
 }

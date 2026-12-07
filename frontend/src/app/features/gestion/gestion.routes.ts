@@ -3,7 +3,6 @@ import { operacion } from '../../core/guardas';
 
 const EMP = { canActivate: [operacion('GESTIONAR_EMPLEADOS')] };
 const DIS = { canActivate: [operacion('GESTIONAR_DISTRIBUIDORES')] };
-const CON = { canActivate: [operacion('CONSULTAR_REGISTROS')] };
 
 const empleado = { tipo: 'empleado' };
 const distribuidor = { tipo: 'distribuidor' };
@@ -12,7 +11,7 @@ const listado = () => import('./listado').then((m) => m.ListadoPersonal);
 const formulario = () => import('./formulario').then((m) => m.FormularioPersonal);
 const detalle = () => import('./detalle').then((m) => m.DetallePersonal);
 
-/** M-11 a M-16. `nuevo` va antes que `:id` para que no se tome como identificador. */
+/** M-11 a M-15 (M-16, Consultas, es del administrador: `/admin/consultas`). `nuevo` va antes que `:id` para que no se tome como identificador. */
 export const GESTION_ROUTES: Routes = [
   {
     path: '',
@@ -28,9 +27,4 @@ export const GESTION_ROUTES: Routes = [
   { path: 'distribuidores/nuevo', ...DIS, data: distribuidor, loadComponent: formulario },
   { path: 'distribuidores/:id/editar', ...DIS, data: distribuidor, loadComponent: formulario },
   { path: 'distribuidores/:id', ...DIS, data: distribuidor, loadComponent: detalle },
-  {
-    path: 'clientes',
-    ...CON,
-    loadComponent: () => import('./clientes').then((m) => m.ClientesGestion),
-  },
 ];

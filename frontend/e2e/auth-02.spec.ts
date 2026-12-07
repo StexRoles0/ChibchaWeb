@@ -13,6 +13,7 @@ test.describe('CU-AUTH-02 Iniciar sesión', () => {
     await cerrarSesion(page);
 
     await ingresarComo(page, ADMIN, /\/admin$/);
+    await expect(menu(page).getByRole('link', { name: 'Consultas' })).toBeVisible();
     await expect(menu(page).getByRole('link', { name: 'Migración' })).toBeVisible();
     await cerrarSesion(page);
 
@@ -23,7 +24,7 @@ test.describe('CU-AUTH-02 Iniciar sesión', () => {
     // La sesión queda abierta: GET /auth/sesion responde con el resultado del acceso.
     const sesion = await page.request.get('/api/v1/auth/sesion');
     expect(sesion.status()).toBe(200);
-    expect(await sesion.json()).toMatchObject({ registrado: true, tipoUsuario: 'CLIENTE', correo: cliente.correo });
+    expect(await sesion.json()).toMatchObject({ registrado: true, tipoUsuario: 'CLIENTE', datosAutenticados: { correo: cliente.correo } });
   });
 
   test('FA1 (RN-07): un empleado sin cuenta vincula su identidad por correo verificado y reingresa por sub', async ({ page }) => {
@@ -56,7 +57,8 @@ test.describe('CU-AUTH-02 Iniciar sesión', () => {
     await ingresarComo(page, GESTION, /\/gestion$/);
     const id = await crearEmpleadoApi(page, correo, `D-${unico()}`);
     const baja = await page.request.delete(`/api/v1/empleados/${id}`, { headers: await cabecerasApi(page) });
-    expect(baja.status()).toBe(204);
+    expect(baja.status()).toBe(200);
+    expect((await baja.json()).exito).toBe(true);
     await cerrarSesion(page);
 
     const callback = page.waitForResponse((r) => r.url().includes('/api/v1/auth/oauth/callback'));
@@ -74,5 +76,20 @@ test.describe('CU-AUTH-02 Iniciar sesión', () => {
     await expect(page.getByRole('alert').filter({ hasText: /acceso|autoriz/i })).toBeVisible();
     const sesion = await page.request.get('/api/v1/auth/sesion');
     expect(sesion.status()).toBe(401); // no quedó ninguna sesión abierta
+  });
+
+  test('FA3c (RN-04): tres intentos fallidos -> 403 ACCESO_BLOQUEADO y el mensaje de bloqueo en M-01', async ({ page }) => {
+    for (let i = 1; i <= 3; i++) {
+      const callback = page.waitForResponse((r) => r.url().includes('/api/v1/auth/oauth/callback'));
+      await page.goto(`/auth/callback?code=dev:falla&state=estado-incorrecto-${i}`);
+      const r = await callback;
+      if (i < 3) expect(r.status()).toBe(401);
+      else {
+        expect(r.status()).toBe(403);
+        expect((await r.json()).codigo).toBe('ACCESO_BLOQUEADO');
+      }
+    }
+    await expect(page).toHaveURL(/\/acceso$/);
+    await expect(page.getByRole('alert').filter({ hasText: /bloquead|intentos/i })).toBeVisible();
   });
 });

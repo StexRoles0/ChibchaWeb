@@ -1,12 +1,12 @@
-import { ChangeDetectionStrategy, Component, inject, OnInit } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, OnInit } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { SesionStore } from '../../core/auth/sesion.store';
 import { EtiquetaEstado } from '../../shared/etiqueta-estado';
-import { fechaCorta, primerNombre } from '../../shared/formato';
+import { primerNombre } from '../../shared/formato';
 import { MontoPipe } from '../../shared/monto';
-import { PerfilStore } from './perfil.store';
+import { dominioDeSitio, PerfilStore } from './perfil.store';
 
-/** M-05 · Inicio del cliente. Todo sale de `GET /clientes/me`. */
+/** M-05 · Inicio del cliente. Sale de `GET /clientes/me` (`consultarPerfil`) y del catálogo. */
 @Component({
   selector: 'app-inicio-cliente',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -29,21 +29,24 @@ import { PerfilStore } from './perfil.store';
         <div class="resumen">
           <article class="tarjeta">
             <h2 class="rotulo">Sitio web</h2>
-            <p class="valor sitio">{{ p.sitio }}</p>
-            <app-etiqueta-estado
-              [estado]="p.activo ? 'ACTIVO' : 'INACTIVO'"
-              [etiqueta]="p.activo ? 'Activo' : 'Inactivo'"
-            />
+            <p class="valor sitio">{{ sitio() }}</p>
+            <!-- Un cliente inactivo no puede iniciar sesión (403), así que quien ve esto está activo. -->
+            <app-etiqueta-estado estado="ACTIVO" etiqueta="Activo" />
           </article>
           <article class="tarjeta">
             <h2 class="rotulo">Paquete y plan</h2>
-            <p class="valor">{{ p.paquete }}</p>
-            <p class="detalle">Plan {{ p.plan.toLowerCase() }} · {{ p.montoPeriodo | monto }}</p>
+            <p class="valor">{{ store.paquete()?.nombre ?? '—' }}</p>
+            <p class="detalle">
+              Plan {{ (store.plan()?.nombre ?? '—').toLowerCase() }}
+              @if (store.montoPeriodo(); as m) {
+                · {{ m | monto }}
+              }
+            </p>
           </article>
           <article class="tarjeta">
-            <h2 class="rotulo">Próximo cobro</h2>
-            <p class="valor">{{ fechaCorta(p.fechaCorte) }}</p>
-            <p class="detalle">{{ p.tarjeta }}</p>
+            <h2 class="rotulo">Medio de pago</h2>
+            <p class="valor">{{ p.datosPago?.franquicia }}</p>
+            <p class="detalle">{{ p.datosPago?.numeroTarjeta }}</p>
           </article>
         </div>
       } @else {
@@ -83,7 +86,9 @@ import { PerfilStore } from './perfil.store';
 export class InicioCliente implements OnInit {
   protected readonly store = inject(PerfilStore);
   private readonly sesion = inject(SesionStore);
-  protected readonly fechaCorta = fechaCorta;
+  protected readonly sitio = computed(() =>
+    dominioDeSitio(this.store.perfil()?.datosPersonales?.sitio ?? ''),
+  );
 
   protected saludo(): string {
     return primerNombre(this.sesion.nombre());

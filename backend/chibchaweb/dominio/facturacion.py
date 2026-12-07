@@ -9,14 +9,14 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from chibchaweb.dominio._comun import a_decimal, ahora, misma_entidad, propiedad_id, redondear, texto_obligatorio
-from chibchaweb.dominio.errores import ReglaNegocioError, ValidacionError
+from chibchaweb.dominio._comun import a_decimal, ahora, propiedad_id, redondear, texto_obligatorio
+from chibchaweb.dominio.errores import ValidacionError
 
 if TYPE_CHECKING:
     from chibchaweb.dominio.cuentas import Distribuidor
     from chibchaweb.dominio.hospedaje import Suscripcion
 
-_PATRON_NUMERO_CHEQUE = re.compile(r"^CHQ-[0-9]{4}-[0-9]{6,}$")  # RN-21
+_PATRON_NUMERO_CHEQUE = re.compile(r"^CHQ-[0-9]{4}-[0-9]{6,}$")  # RN-28
 
 
 class EstadoPago(enum.Enum):
@@ -92,10 +92,12 @@ class Pago:
     def esta_disponible_para_comision(self) -> bool:
         return self.es_exitoso() and not self._comisionado
 
-    def marcar_comisionado(self) -> None:
+    def marcar_comisionado(self) -> bool:
+        """``False`` si no fue exitoso o ya estaba comisionado."""
         if not self.esta_disponible_para_comision():
-            raise ReglaNegocioError("El pago no está disponible para comisión")
+            return False
         self._comisionado = True
+        return True
 
     def __repr__(self) -> str:
         return f"Pago(id={self._id!r}, monto={self._monto}, estado={self._estado.value})"
@@ -137,7 +139,7 @@ class Cheque:
         return self._fecha_emision
 
     def monto_en_letras(self) -> str:
-        """RN-21: p. ej. ``CINCUENTA Y CUATRO DÓLARES CON 00/100``."""
+        """RN-28: p. ej. ``CINCUENTA Y CUATRO DÓLARES CON 00/100``."""
         enteros = int(self._monto)
         centavos = int((self._monto - enteros) * 100)
         if enteros == 1:
@@ -221,31 +223,23 @@ class Comision:
     def cheque(self) -> Cheque | None:
         return self._cheque
 
-    def agregar_pago_base(self, pago: Pago) -> None:
-        """RN-20: solo pagos exitosos, sin comisionar, del periodo y de un referido del beneficiario."""
-        if not pago.esta_disponible_para_comision():
-            raise ReglaNegocioError("El pago no está disponible para comisión")
-        fecha = pago.fecha.date() if isinstance(pago.fecha, datetime) else pago.fecha
-        if not self._fecha_inicio <= fecha <= self._fecha_fin:
-            raise ReglaNegocioError("El pago está fuera del periodo liquidado")
-        if not misma_entidad(pago.suscripcion.titular.distribuidor, self._beneficiario):
-            raise ReglaNegocioError("El pago no es de un cliente referido por el distribuidor")
-        pago.marcar_comisionado()
+    def agregar_pago_base(self, pago: Pago) -> bool:
+        """Añade el pago y lo marca como comisionado; ``False`` si no está disponible (RN-26)."""
+        if not pago.marcar_comisionado():
+            return False
         self._pagos_base.append(pago)
+        return True
 
     def calcular_monto(self) -> Decimal:
-        """RN-20: Σ pagosBase × porcentaje, redondeado HALF_UP."""
+        """RN-26: Σ pagosBase × porcentaje, redondeado HALF_UP."""
         return redondear(sum((p.monto for p in self._pagos_base), Decimal("0")) * self._porcentaje)
 
-    def asociar_cheque(self, cheque: Cheque) -> None:
-        """RN-21: falla si la comisión ya tiene cheque o si el monto no coincide."""
-        if self.tiene_cheque():
-            raise ReglaNegocioError("La comisión ya tiene un cheque emitido")
-        if not self._pagos_base:
-            raise ReglaNegocioError("La comisión no tiene pagos base")
-        if cheque.monto != self.calcular_monto():
-            raise ReglaNegocioError("El monto del cheque no coincide con el de la comisión")
+    def asociar_cheque(self, cheque: Cheque) -> bool:
+        """RN-28: ``False`` si la comisión ya tiene cheque, no tiene pagos base o el monto no coincide."""
+        if self.tiene_cheque() or not self._pagos_base or cheque.monto != self.calcular_monto():
+            return False
         self._cheque = cheque
+        return True
 
     def tiene_cheque(self) -> bool:
         return self._cheque is not None
@@ -276,7 +270,7 @@ def _exigir_cantidad(cantidad_referidos: int) -> None:
 
 
 class CategoriaBasica(CategoriaDistribuidor):
-    """Básica: hasta 100 referidos, 10 % (RN-19)."""
+    """Básica: hasta 100 referidos, 10 % (RN-24)."""
 
     def __init__(self):
         self._porcentaje_comision = Decimal("0.10")
@@ -302,7 +296,7 @@ class CategoriaBasica(CategoriaDistribuidor):
 
 
 class CategoriaPremium(CategoriaDistribuidor):
-    """Premium: 101 o más referidos, 15 % (RN-19)."""
+    """Premium: 101 o más referidos, 15 % (RN-24)."""
 
     def __init__(self):
         self._porcentaje_comision = Decimal("0.15")

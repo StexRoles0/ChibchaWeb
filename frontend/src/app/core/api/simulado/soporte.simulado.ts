@@ -1,17 +1,21 @@
-import { DetalleDTO, ResumenDTO } from '../dto';
 import { guardar, leer } from './almacen';
 import {
+  consultaDe,
+  detalleLineas,
   dosDigitos,
-  estadoInvalido,
   exigirAutenticado,
   exigirOperacion,
-  exigirSesionCliente,
   fechaHoraLocal,
   fechaLocalDe,
   noEncontrado,
+  operacionEnContingencia,
+  operacionFallida,
+  operacionOk,
+  validacionDe,
 } from './comun';
-import { clienteActual, DOMINIO_BASE } from './estado';
-import { ErrorSim, ManejadorSim, PeticionSim, validacion } from './tipos';
+import { agregarRespaldo } from './admin.simulado';
+import { fallaForzada } from './estado';
+import { ManejadorSim, PeticionSim } from './tipos';
 
 /** Niveles de servicio: Soporte (1) → Gestión (2) → Desarrollo (3, último). */
 export const NIVELES_SIM = ['Soporte', 'Gestión', 'Desarrollo'];
@@ -23,7 +27,6 @@ interface TicketSim {
   nivel: 1 | 2 | 3;
   reportante: string;
   correo: string;
-  sitio: string;
   /** ISO 8601 con zona. */
   fechaCreacion: string;
   descripcion: string;
@@ -36,8 +39,6 @@ function hace(dias: number, hora: number, minuto: number): string {
   d.setHours(hora, minuto, 0, 0);
   return d.toISOString();
 }
-
-const SITIO_STEVEN = `cafedeboyaca.${DOMINIO_BASE}`;
 
 /** Tickets sembrados (relativos a hoy) con los datos de los mockups M-10 y M-17. */
 function semilla(): TicketSim[] {
@@ -53,7 +54,6 @@ function semilla(): TicketSim[] {
       ...steven,
       id: 1042,
       categoria: 'RENDIMIENTO',
-      sitio: SITIO_STEVEN,
       fechaCreacion: hace(0, 9, 14),
       descripcion: 'El sitio tarda más de 10 segundos en cargar desde esta mañana.',
     },
@@ -63,7 +63,6 @@ function semilla(): TicketSim[] {
       categoria: 'CORREO',
       reportante: 'Paula Ríos (cliente)',
       correo: 'paula.rios@correo.com',
-      sitio: `artesaniasraquira.${DOMINIO_BASE}`,
       fechaCreacion: hace(0, 8, 40),
       descripcion: 'No puedo enviar correos desde mi cuenta del dominio.',
     },
@@ -74,7 +73,6 @@ function semilla(): TicketSim[] {
       categoria: 'CORREO',
       estado: 'ESCALADO',
       nivel: 2,
-      sitio: SITIO_STEVEN,
       fechaCreacion: hace(1, 16, 5),
       descripcion: 'Los correos del dominio llegan a spam.',
       movimientos: [
@@ -87,7 +85,6 @@ function semilla(): TicketSim[] {
       categoria: 'DOMINIO',
       reportante: 'Hostal Iza (cliente)',
       correo: 'reservas@hostaliza.co',
-      sitio: `hostaliza.${DOMINIO_BASE}`,
       fechaCreacion: hace(2, 11, 20),
       descripcion: 'Pedí un dominio hace días y no veo respuesta.',
     },
@@ -99,7 +96,6 @@ function semilla(): TicketSim[] {
       nivel: 3,
       reportante: 'Gabriela Gestión (empleado)',
       correo: 'gestion@chibchaweb.co',
-      sitio: '',
       fechaCreacion: hace(4, 14, 0),
       descripcion: 'El reporte mensual de comisiones tarda demasiado en abrir.',
       movimientos: [
@@ -114,7 +110,6 @@ function semilla(): TicketSim[] {
       estado: 'RESUELTO',
       reportante: 'Diego Camargo (cliente)',
       correo: 'dcamargo@correo.com',
-      sitio: `dcfotografia.${DOMINIO_BASE}`,
       fechaCreacion: hace(6, 10, 0),
       descripcion: 'No puedo conectarme a la base de datos del sitio.',
       movimientos: [
@@ -127,7 +122,6 @@ function semilla(): TicketSim[] {
       id: 991,
       categoria: 'DOMINIO',
       estado: 'RESUELTO',
-      sitio: SITIO_STEVEN,
       fechaCreacion: hace(9, 15, 0),
       descripcion: 'El dominio no resuelve.',
       movimientos: [
@@ -138,36 +132,31 @@ function semilla(): TicketSim[] {
 }
 
 const tickets = (): TicketSim[] => {
-  const guardados = leer<TicketSim[] | null>('tickets', null);
+  const guardados = leer<TicketSim[] | null>('tickets.v2', null);
   if (guardados) return guardados;
   const inicial = semilla();
-  guardar('tickets', inicial);
+  guardar('tickets.v2', inicial);
   return inicial;
 };
 
 const nombreNivel = (n: number): string => NIVELES_SIM[n - 1] ?? '';
 
-const resumen = (t: TicketSim): ResumenDTO => ({
-  id: t.id,
-  titulo: t.categoria,
-  subtitulo: nombreNivel(t.nivel),
-  estado: t.estado,
-});
+/** `consultarTicketsDiario`: `id|categoria|nivel|estado|fechaCreacion`. */
+const linea = (t: TicketSim): string =>
+  `${t.id}|${t.categoria}|${nombreNivel(t.nivel)}|${t.estado}|${t.fechaCreacion}`;
 
-const detalle = (t: TicketSim): DetalleDTO => ({
-  id: t.id,
-  titulo: `Ticket #${t.id}`,
-  campos: [
-    `categoria: ${t.categoria}`,
-    `estado: ${t.estado}`,
-    `nivel: ${nombreNivel(t.nivel)}`,
-    `reportante: ${t.reportante}`,
-    `sitio: ${t.sitio}`,
-    `fechaCreacion: ${t.fechaCreacion}`,
-    `descripcion: ${t.descripcion}`,
-    ...t.movimientos.map((m) => `movimiento: ${m}`),
-  ],
-});
+/** `consultarDetalle(TICKET, id)`; `movimiento` se repite. */
+const detalle = (t: TicketSim): string[] => [
+  ...detalleLineas([
+    ['categoria', t.categoria],
+    ['estado', t.estado],
+    ['nivel', nombreNivel(t.nivel)],
+    ['reportante', t.reportante],
+    ['fechaCreacion', t.fechaCreacion],
+    ['descripcion', t.descripcion],
+  ]),
+  ...t.movimientos.map((m) => `movimiento: ${m}`),
+];
 
 const porId = (id: number): TicketSim => {
   const t = tickets().find((x) => x.id === id);
@@ -178,7 +167,7 @@ const porId = (id: number): TicketSim => {
 const masReciente = (a: TicketSim, b: TicketSim): number =>
   b.fechaCreacion.localeCompare(a.fechaCreacion) || b.id - a.id;
 
-/** RN-24: creados ese día más todos los que siguen abiertos, sin repetir, del más reciente al más antiguo. */
+/** RN-31: creados ese día más todos los que siguen abiertos, sin repetir, del más reciente al más antiguo. */
 function diarios(fecha: string): TicketSim[] {
   return tickets()
     .filter((t) => fechaLocalDe(t.fechaCreacion) === fecha || t.estado !== 'RESUELTO')
@@ -187,74 +176,81 @@ function diarios(fecha: string): TicketSim[] {
 
 function guardarTicket(t: TicketSim): void {
   guardar(
-    'tickets',
+    'tickets.v2',
     tickets().map((x) => (x.id === t.id ? t : x)),
   );
 }
 
-function crear(cuerpo: unknown): TicketSim {
-  const s = exigirAutenticado();
-  const d = (cuerpo ?? {}) as { categoria?: unknown; descripcion?: unknown; idSitio?: unknown };
-  // El contrato usa el literal del enum (RENDIMIENTO, BASE_DATOS, …).
-  const categoria = typeof d.categoria === 'string' ? d.categoria.trim().toUpperCase() : '';
-  const descripcion = typeof d.descripcion === 'string' ? d.descripcion.trim() : '';
-  if (!categoria) throw validacion('categoria', 'El tipo de novedad es obligatorio.');
-  if (!descripcion) throw validacion('descripcion', 'La descripción es obligatoria.');
-  let sitio = '';
-  if (d.idSitio !== undefined && d.idSitio !== null) {
-    // RN-22: el sitio, si viene, tiene que ser de un sitio del cliente.
-    const c = clienteActual();
-    if (!c || c.idSuscripcion !== d.idSitio) {
-      throw new ErrorSim(422, {
-        codigo: 'REGLA_NEGOCIO',
-        mensaje: 'El sitio indicado no pertenece al cliente.',
-        campo: 'idSitio',
-      });
-    }
-    sitio = `${c.sitio}.${DOMINIO_BASE}`;
+const CATEGORIAS = ['RENDIMIENTO', 'CORREO', 'BASE_DATOS', 'DOMINIO', 'OTRA'];
+
+function erroresTicket(cuerpo: unknown): string[] {
+  const d = (cuerpo ?? {}) as { categoria?: unknown; descripcion?: unknown };
+  const e: string[] = [];
+  if (typeof d.categoria !== 'string' || !CATEGORIAS.includes(d.categoria.trim().toUpperCase())) {
+    e.push('categoria: El tipo de novedad es obligatorio.');
   }
+  if (typeof d.descripcion !== 'string' || !d.descripcion.trim()) {
+    e.push('descripcion: La descripción es obligatoria.');
+  }
+  return e;
+}
+
+function crear(cuerpo: unknown) {
+  const s = exigirAutenticado();
+  if (erroresTicket(cuerpo).length) return operacionFallida('El reporte no es válido.');
+  if (fallaForzada() === 'contingencia') {
+    agregarRespaldo();
+    return operacionEnContingencia();
+  }
+  const d = cuerpo as { categoria: string; descripcion: string };
   const lista = tickets();
   const nuevo: TicketSim = {
     id: Math.max(0, ...lista.map((x) => x.id)) + 1,
-    categoria,
+    categoria: d.categoria.trim().toUpperCase(),
     estado: 'ABIERTO',
     nivel: 1,
-    reportante: `${s.nombre} (${s.tipoUsuario === 'CLIENTE' ? 'cliente' : 'empleado'})`,
-    correo: s.correo,
-    sitio,
+    reportante: `${s.datosAutenticados.nombre} (${s.tipoUsuario === 'CLIENTE' ? 'cliente' : 'empleado'})`,
+    correo: s.datosAutenticados.correo,
     fechaCreacion: new Date().toISOString(),
-    descripcion,
+    descripcion: d.descripcion.trim(),
     movimientos: [],
   };
-  guardar('tickets', [...lista, nuevo]);
-  return nuevo;
+  guardar('tickets.v2', [...lista, nuevo]);
+  return operacionOk(`Ticket #${nuevo.id} registrado.`, nuevo.id);
 }
 
-/** RN-23: escalar o resolver con observación obligatoria; cada cambio deja un movimiento. */
-function enrutar(id: number, cuerpo: unknown): void {
+/** RN-30: escalar o resolver con observación obligatoria; cada cambio deja un movimiento. */
+function cambiar(id: number, cuerpo: unknown, escalar: boolean) {
   const s = exigirOperacion('ATENDER_TICKETS');
   const t = porId(id);
-  const d = (cuerpo ?? {}) as { escalar?: unknown; observacion?: unknown };
+  const d = (cuerpo ?? {}) as { observacion?: unknown };
   const observacion = typeof d.observacion === 'string' ? d.observacion.trim() : '';
-  if (!observacion) throw validacion('observacion', 'La observación es obligatoria.');
-  if (typeof d.escalar !== 'boolean') {
-    throw new ErrorSim(400, { codigo: 'SOLICITUD_INVALIDA', mensaje: 'Falta `escalar`.' });
-  }
+  if (!observacion) return operacionFallida('La observación es obligatoria.');
+  if (t.estado === 'RESUELTO') return operacionFallida('El ticket ya está resuelto.');
   let nuevo: TicketSim;
-  if (d.escalar) {
-    if (t.estado === 'RESUELTO') throw estadoInvalido('El ticket ya está resuelto.');
+  if (escalar) {
     if (t.nivel === NIVELES_SIM.length) {
-      throw estadoInvalido('El ticket ya está en el último nivel de servicio.');
+      return operacionFallida('El ticket ya está en el último nivel de servicio.');
     }
     nuevo = { ...t, nivel: (t.nivel + 1) as 2 | 3, estado: 'ESCALADO' };
   } else {
     nuevo = { ...t, estado: 'RESUELTO' };
   }
+  if (fallaForzada() === 'contingencia') {
+    agregarRespaldo();
+    return operacionEnContingencia();
+  }
   nuevo.movimientos = [
     ...t.movimientos,
-    `${fechaHoraLocal()}|${s.nombre}|${nuevo.estado}|${nombreNivel(nuevo.nivel)}|${observacion}`,
+    `${fechaHoraLocal()}|${s.datosAutenticados.nombre}|${nuevo.estado}|${nombreNivel(nuevo.nivel)}|${observacion}`,
   ];
   guardarTicket(nuevo);
+  return operacionOk(
+    escalar
+      ? `Ticket #${id} escalado a ${nombreNivel(nuevo.nivel)}.`
+      : `Ticket #${id} marcado como resuelto.`,
+    id,
+  );
 }
 
 const FECHA = /^\d{4}-\d{2}-\d{2}$/;
@@ -263,79 +259,56 @@ const hoy = (): string => {
   return `${h.getFullYear()}-${dosDigitos(h.getMonth() + 1)}-${dosDigitos(h.getDate())}`;
 };
 
-const coincide = (filtro: string, t: TicketSim): boolean => {
-  const f = filtro.trim().toLowerCase();
-  return !f || t.descripcion.toLowerCase().includes(f) || String(t.id).includes(f);
-};
-
 export const soporteSimulado: ManejadorSim = (p: PeticionSim) => {
   const clave = `${p.metodo} ${p.ruta}`;
 
-  if (clave === 'GET /clientes/me/sitios') {
-    exigirSesionCliente();
-    const c = clienteActual();
-    return {
-      estado: 200,
-      cuerpo: c
-        ? [
-            {
-              id: c.idSuscripcion,
-              titulo: `${c.sitio}.${DOMINIO_BASE}`,
-              subtitulo: c.plataforma,
-              estado: 'ACTIVO',
-            },
-          ]
-        : [],
-    };
+  if (clave === 'POST /tickets/validacion') {
+    exigirAutenticado();
+    return { estado: 200, cuerpo: validacionDe(erroresTicket(p.cuerpo)) };
   }
-
   if (clave === 'POST /tickets') {
-    return { estado: 201, cuerpo: { id: crear(p.cuerpo).id } };
-  }
-  if (clave === 'GET /tickets/mios') {
-    const s = exigirAutenticado();
-    return {
-      estado: 200,
-      cuerpo: tickets()
-        .filter((t) => t.correo === s.correo)
-        .sort(masReciente)
-        .map(resumen),
-    };
+    const r = crear(p.cuerpo);
+    return { estado: r.enContingencia ? 202 : 201, cuerpo: r };
   }
   if (clave === 'GET /tickets/diarios') {
     exigirOperacion('ATENDER_TICKETS');
     const fecha = p.query.get('fecha') || hoy();
     if (!FECHA.test(fecha) || Number.isNaN(Date.parse(fecha))) {
-      throw validacion('fecha', 'La fecha debe tener el formato AAAA-MM-DD.');
+      return {
+        estado: 200,
+        cuerpo: {
+          exito: false,
+          mensaje: 'La fecha debe tener el formato AAAA-MM-DD.',
+          registros: [],
+          detalleRegistro: [],
+        },
+      };
     }
-    return { estado: 200, cuerpo: diarios(fecha).map(resumen) };
+    if (fallaForzada() === 'caida') {
+      return {
+        estado: 200,
+        cuerpo: {
+          exito: false,
+          mensaje: 'Los tickets no pudieron obtenerse.',
+          registros: [],
+          detalleRegistro: [],
+        },
+      };
+    }
+    return { estado: 200, cuerpo: consultaDe(diarios(fecha).map(linea)) };
   }
 
-  const t = /^\/tickets\/(\d+)(\/enrutamiento)?$/.exec(p.ruta);
-  if (t) {
-    if (p.metodo === 'GET' && !t[2]) {
-      exigirOperacion('ATENDER_TICKETS');
-      return { estado: 200, cuerpo: detalle(porId(Number(t[1]))) };
-    }
-    if (p.metodo === 'POST' && t[2]) {
-      enrutar(Number(t[1]), p.cuerpo);
-      return { estado: 204 };
-    }
+  const t = /^\/tickets\/(\d+)\/(resolver|escalar)$/.exec(p.ruta);
+  if (t && p.metodo === 'POST') {
+    const r = cambiar(Number(t[1]), p.cuerpo, t[2] === 'escalar');
+    return { estado: r.enContingencia ? 202 : 200, cuerpo: r };
   }
 
-  // GET /consultas/TICKET[/id]: el mismo detalle con el permiso ATENDER_TICKETS (CU-CON-01/02).
-  const c = /^\/consultas\/TICKET(?:\/(\d+))?$/.exec(p.ruta);
+  // GET /consultas/TICKET/{id}: solo detalle, con el permiso ATENDER_TICKETS (CU-CON-02).
+  const c = /^\/consultas\/TICKET\/(\d+)$/.exec(p.ruta);
   if (c && p.metodo === 'GET') {
     exigirOperacion('ATENDER_TICKETS');
-    return {
-      estado: 200,
-      cuerpo: c[1]
-        ? detalle(porId(Number(c[1])))
-        : tickets()
-            .filter((x) => coincide(p.query.get('filtro') ?? '', x))
-            .sort(masReciente)
-            .map(resumen),
-    };
+    return { estado: 200, cuerpo: consultaDe([], detalle(porId(Number(c[1])))) };
   }
   return undefined;
 };

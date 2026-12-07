@@ -11,11 +11,11 @@ allowed-tools: Bash(lint-imports:*), Grep, Read
 2. Busca lo que el linter no ve (imports dentro de funciones, uso del ORM por atributo):
 
    - En `backend/chibchaweb/servicio/`: `persistencia|adaptadores|django|rest_framework|Mapeador|\.objects\.|importlib`
-   - En `backend/chibchaweb/dominio/`: `django|rest_framework|psycopg|httpx|authlib|importlib` (solo `dominio/respaldo*` puede usar `cryptography`)
+   - En `backend/chibchaweb/dominio/`: `django|rest_framework|psycopg|httpx|authlib|importlib` (solo `dominio/respaldo*` puede usar `cryptography` y `twofish`)
    - En `backend/chibchaweb/web/` y `backend/chibchaweb/tareas/`: `chibchaweb\.dominio|persistencia|adaptadores|Mapeador|\.objects\.`
    - En `backend/chibchaweb/persistencia/` y `backend/chibchaweb/adaptadores/`: `chibchaweb\.servicio|chibchaweb\.web`
 
-3. Confirma que cada `class Mapeador\w+\(` de `persistencia/mapeadores.py` herede de `Mapeador[...]` **y** de su `Repositorio...`, y que los `__init__` de `servicio/servicios.py` solo reciban tipos `Repositorio*`, interfaces de integración, `GestorContingencia` o `UnidadDeTrabajo`.
+3. Confirma que cada `class Mapeador\w+\(` de `persistencia/mapeadores.py` herede de `Mapeador[...]` **y** de su `Repositorio...`, y que los `__init__` de `servicio/implementaciones/*.py` solo reciban tipos `Repositorio*`, interfaces de integración (incluida `Notificador`), `GestorContingencia` o `UnidadDeTrabajo`.
 
 Informa así:
 

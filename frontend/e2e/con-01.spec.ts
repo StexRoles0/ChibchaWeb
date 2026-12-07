@@ -1,40 +1,57 @@
 import { expect, test } from '@playwright/test';
-import { GESTION, ingresarComo, menu, registrarCliente, cerrarSesion, SOPORTE } from './apoyo/acciones';
+import { ADMIN, GESTION, ingresarComo, menu, registrarCliente, cerrarSesion, SOPORTE } from './apoyo/acciones';
 
-test.describe('CU-CON-01 Consultar básico', () => {
-  test('FP: M-16 lista clientes y el filtro busca sin distinguir mayúsculas por nombre, correo o documento', async ({ page }) => {
+test.describe('CU-CON-01 Consultar listado', () => {
+  test('FP: M-16 (Administrador) lista clientes con el selector de tipo y la búsqueda local', async ({ page }) => {
     const d = await registrarCliente(page);
     await cerrarSesion(page);
-    await ingresarComo(page, GESTION, /\/gestion$/);
-    const lista = page.waitForResponse((r) => r.url().includes('/api/v1/consultas/CLIENTE') && r.request().method() === 'GET');
-    await menu(page).getByRole('link', { name: 'Clientes' }).click();
+    await ingresarComo(page, ADMIN, /\/admin$/);
+    const lista = page.waitForResponse((r) => r.url().endsWith('/api/v1/consultas/CLIENTE') && r.request().method() === 'GET');
+    await menu(page).getByRole('link', { name: 'Consultas' }).click();
     expect((await lista).status()).toBe(200);
+    await expect(page).toHaveURL(/\/admin\/consultas/);
+    await expect(page.getByRole('button', { name: 'Clientes' })).toHaveAttribute('aria-pressed', 'true');
     const tabla = page.getByRole('table', { name: 'Listado de clientes' });
-    await page.getByLabel('Buscar clientes').fill(d.nombre.toUpperCase());
-    await expect(tabla.getByRole('row')).toHaveCount(2);
-    const fila = tabla.getByRole('row', { name: new RegExp(d.nombre) });
-    await expect(fila).toContainText(d.correo);
-    await expect(fila).toContainText(d.sitio);
-    await expect(fila).toContainText('Chibcha-Oro');
+    // La búsqueda se hace en el frontend: no vuelve a llamar al backend (D-17).
+    let peticiones = 0;
+    page.on('request', (r) => { if (r.url().includes('/api/v1/consultas/CLIENTE') && r.method() === 'GET') peticiones++; });
     await page.getByLabel('Buscar clientes').fill(d.correo.toUpperCase());
-    await expect(tabla.getByRole('row', { name: new RegExp(d.nombre) })).toBeVisible();
+    await expect(tabla.getByRole('row', { name: new RegExp(d.correo) })).toBeVisible();
+    await expect(tabla.getByRole('row')).toHaveCount(2);
     await page.getByLabel('Buscar clientes').fill('no-existe-ningun-cliente-asi');
     await expect(page.getByText('Ningún cliente coincide con la búsqueda.')).toBeVisible();
+    expect(peticiones).toBe(0);
   });
 
-  test('FP: el mismo método sirve a empleados (M-12) y distribuidores (M-15) por /consultas', async ({ page }) => {
-    await ingresarComo(page, GESTION, /\/gestion$/);
-    for (const [tipo, texto] of [['EMPLEADO', 'Sergio Soporte'], ['DISTRIBUIDOR', 'Andes Digital SAS']]) {
-      const r = await page.request.get(`/api/v1/consultas/${tipo}?filtro=${encodeURIComponent(texto.toLowerCase())}`);
-      expect(r.status()).toBe(200);
-      const filas = await r.json();
-      expect(filas.map((f: { titulo: string }) => f.titulo)).toContain(texto);
+  test('FP: el selector cambia el tipo: Empleados y Distribuidores usan consultarListado(tipoEntidad)', async ({ page }) => {
+    await ingresarComo(page, ADMIN, /\/admin$/);
+    await page.goto('/admin/consultas');
+    for (const [boton, tipo, texto] of [['Empleados', 'EMPLEADO', 'Sergio Soporte'], ['Distribuidores', 'DISTRIBUIDOR', 'Andes Digital SAS']]) {
+      const r = page.waitForResponse((x) => x.url().endsWith(`/api/v1/consultas/${tipo}`));
+      await page.getByRole('button', { name: boton }).click();
+      expect((await r).status()).toBe(200);
+      await expect(page).toHaveURL(new RegExp(`tipo=${tipo}`));
+      await expect(page.getByRole('table', { name: `Listado de ${boton.toLowerCase()}` }).getByRole('row', { name: new RegExp(texto) })).toBeVisible();
     }
   });
 
-  test('FA (permisos): Gestión no consulta TICKET (403 SIN_PERMISO) y Soporte no entra a Clientes (403 -> página sin permiso)', async ({ page }) => {
+  test('FP: Gestión consulta empleados (M-12) y distribuidores (M-15) con la misma operación, y su menú ya no tiene Clientes', async ({ page }) => {
     await ingresarComo(page, GESTION, /\/gestion$/);
-    const t = await page.request.get('/api/v1/consultas/TICKET');
+    await expect(menu(page).getByRole('link', { name: 'Clientes' })).toHaveCount(0);
+    for (const [tipo, texto, campo] of [['EMPLEADO', 'Sergio Soporte', 1], ['DISTRIBUIDOR', 'Andes Digital SAS', 1]] as const) {
+      const r = await page.request.get(`/api/v1/consultas/${tipo}`);
+      expect(r.status()).toBe(200);
+      const cuerpo = await r.json(); // ResultadoConsulta: una línea por registro, id primero
+      expect(cuerpo.exito).toBe(true);
+      expect(cuerpo.registros.map((f: string) => f.split('|')[campo])).toContain(texto);
+    }
+    await page.goto('/admin/consultas');
+    await expect(page).toHaveURL(/\/no-autorizado$/); // M-16 es solo del Administrador
+  });
+
+  test('FA (permisos): Gestión no consulta TICKET (403 SIN_PERMISO) y Soporte no consulta registros', async ({ page }) => {
+    await ingresarComo(page, GESTION, /\/gestion$/);
+    const t = await page.request.get('/api/v1/consultas/TICKET/1');
     expect(t.status()).toBe(403);
     expect((await t.json()).codigo).toBe('SIN_PERMISO');
     await cerrarSesion(page);
@@ -42,7 +59,7 @@ test.describe('CU-CON-01 Consultar básico', () => {
     await ingresarComo(page, SOPORTE, /\/soporte\/bandeja$/);
     const c = await page.request.get('/api/v1/consultas/CLIENTE');
     expect(c.status()).toBe(403);
-    await page.goto('/gestion/clientes');
+    await page.goto('/admin/consultas');
     await expect(page).toHaveURL(/\/no-autorizado$/);
     await expect(page.getByText(/No tienes permiso/i).first()).toBeVisible();
   });

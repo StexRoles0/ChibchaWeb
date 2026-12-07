@@ -3,9 +3,6 @@
 from chibchaweb.dominio.migracion.proceso import EntradaLog, EstadoMigracion, NivelLog, ProcesoMigracion
 from chibchaweb.dominio.migracion.registros import (
     ClienteLegado,
-    CreadorClienteLegado,
-    CreadorHostingLegado,
-    CreadorPagoLegado,
     CreadorRegistroLegado,
     HostingLegado,
     PagoLegado,
@@ -14,9 +11,6 @@ from chibchaweb.dominio.migracion.registros import (
 
 __all__ = [
     "ClienteLegado",
-    "CreadorClienteLegado",
-    "CreadorHostingLegado",
-    "CreadorPagoLegado",
     "CreadorRegistroLegado",
     "EntradaLog",
     "EstadoMigracion",

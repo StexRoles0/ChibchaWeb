@@ -1,4 +1,4 @@
-"""Unidad de trabajo sobre transacciones de Django (P-04, RN-27)."""
+"""Unidad de trabajo sobre la transacción de la base de datos (M-08)."""
 
 from __future__ import annotations
 
@@ -9,11 +9,14 @@ from chibchaweb.dominio.errores import EstadoInvalidoError
 from chibchaweb.dominio.repositorios import UnidadDeTrabajo
 
 
-class UnidadDeTrabajoDjango(UnidadDeTrabajo):
+class UnidadDeTrabajoBD(UnidadDeTrabajo):
     """``transaction.atomic`` con savepoint: se puede usar dentro de la transacción de la petición.
 
     ``iniciar`` abre el bloque atómico (o un savepoint si ya hay transacción); ``confirmar`` lo cierra
     dejando los cambios y ``revertir`` lo cierra descartándolos. Admite unidades anidadas.
+
+    Es una operación reversible: dentro de ella los mapeadores no respaldan en contingencia, la falla de la BD
+    revierte todo (RT04).
     """
 
     def __init__(self):
@@ -21,11 +24,11 @@ class UnidadDeTrabajoDjango(UnidadDeTrabajo):
 
     def iniciar(self) -> None:
         bloque = transaction.atomic()
-        cuenta_de_escrituras.abrir()  # D-33: la unidad más externa pone en cero la cuenta de escrituras
+        cuenta_de_escrituras.abrir(reversible=True)  # la unidad más externa pone en cero la cuenta de escrituras
         try:
             bloque.__enter__()
         except BaseException:
-            cuenta_de_escrituras.cerrar()
+            cuenta_de_escrituras.cerrar(reversible=True)
             raise
         self._bloques.append(bloque)
 
@@ -44,4 +47,4 @@ class UnidadDeTrabajoDjango(UnidadDeTrabajo):
                 transaction.set_rollback(True)
             bloque.__exit__(None, None, None)
         finally:
-            cuenta_de_escrituras.cerrar()
+            cuenta_de_escrituras.cerrar(reversible=True)

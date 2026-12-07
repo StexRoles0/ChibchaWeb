@@ -1,10 +1,9 @@
 import { HttpErrorResponse } from '@angular/common/http';
 
-/** Cuerpo de error único de docs/api.md. */
+/** Cuerpo de error de docs/api.md (`{ codigo, mensaje }`) más el estado HTTP. */
 export interface ErrorApi {
   codigo: string;
   mensaje: string;
-  campo?: string;
   estado: number;
 }
 
@@ -13,12 +12,10 @@ const MENSAJES: Record<string, string> = {
   AUTORIZACION_FALLIDA: 'No se pudo completar el acceso. Inténtalo de nuevo.',
   SIN_PERMISO: 'No tienes permiso para realizar esta acción.',
   USUARIO_INACTIVO: 'Tu cuenta está dada de baja.',
+  ACCESO_BLOQUEADO:
+    'Superaste los tres intentos permitidos. El acceso está bloqueado temporalmente; inténtalo más tarde.',
   NO_ENCONTRADO: 'No encontramos lo que buscas.',
-  DUPLICADO: 'Ese registro ya existe.',
-  ESTADO_INVALIDO: 'La operación no es válida en el estado actual.',
-  SUBDOMINIO_EN_USO: 'Ese subdominio ya está en uso.',
-  CONTINGENCIA:
-    'El sistema está en modo contingencia; tu operación quedó respaldada y se aplicará al restablecerse el servicio.',
+  SERVICIO_NO_DISPONIBLE: 'Servicio no disponible, intenta más tarde.',
   SOLICITUD_INVALIDA: 'La solicitud no es válida.',
 };
 
@@ -28,7 +25,6 @@ export function aErrorApi(err: HttpErrorResponse): ErrorApi {
   return {
     codigo,
     estado: err.status,
-    campo: cuerpo.campo,
     mensaje:
       cuerpo.mensaje ??
       MENSAJES[codigo] ??

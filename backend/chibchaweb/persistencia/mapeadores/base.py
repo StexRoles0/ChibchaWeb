@@ -15,12 +15,12 @@ from django.db import DataError, IntegrityError, InterfaceError, OperationalErro
 from chibchaweb.dominio.errores import (
     ContingenciaActivaError,
     DuplicadoError,
+    ErrorDominio,
     NoEncontradoError,
-    ReglaNegocioError,
 )
 from chibchaweb.dominio.respaldo import GestorContingencia
 from chibchaweb.persistencia.modelos_orm import ZONA
-from chibchaweb.transaccion import hay_escrituras_previas, registrar_escritura
+from chibchaweb.transaccion import es_reversible, hay_escrituras_previas, registrar_escritura
 
 T = TypeVar("T")
 
@@ -33,14 +33,13 @@ _CAMPOS_UNICOS = {
     "cuenta_acceso_proveedor_identificador_externo_key": "identificadorExterno",
     "cuenta_acceso_id_titular_key": "cuenta",
     "sitio_web_subdominio_key": "sitio",
-    "sitio_web_dominio_propio_key": "dominioPropio",
     "cheque_numero_key": "numero",
     "cheque_id_comision_key": "cheque",
 }
 
 
 def traducir_fallas_de_lectura[C: type](clase: C) -> C:
-    """Decorador de clase: toda lectura (``buscar_*``, ``listar_*``, ``existe``) que falle por la BD lanza
+    """Decorador de clase: toda lectura (``buscar_*``, ``listar_*``, ``_existe``) que falle por la BD lanza
     ``ContingenciaActivaError`` (503) en vez de un 500. Las lecturas no se respaldan (RT04)."""
 
     def envolver(funcion):
@@ -56,29 +55,30 @@ def traducir_fallas_de_lectura[C: type](clase: C) -> C:
         return lectura
 
     for nombre, valor in list(vars(clase).items()):
-        if callable(valor) and nombre.startswith(("buscar_", "listar_", "existe")):
+        if callable(valor) and nombre.startswith(("buscar_", "listar_", "_existe")):
             setattr(clase, nombre, envolver(valor))
     return clase
 
 
 @traducir_fallas_de_lectura
 class Mapeador(ABC, Generic[T]):  # noqa: UP046 - el modelo la define como Generic, ABC
-    """Operaciones comunes de los mapeadores de datos (Data Mapper con Layer Supertype)."""
+    """Operaciones comunes de los mapeadores de datos (Data Mapper con Layer Supertype), incluido el respaldo de
+    contingencia: toda escritura que falla porque la BD no está disponible se respalda (M-08, RT04)."""
 
-    def __init__(self, nombre_tabla: str):
+    # Nombre de la raíz del agregado en el ``tipo_evento`` del respaldo (``"<Raíz>.<operacion>"``).
+    _RAIZ = ""
+
+    def __init__(self, nombre_tabla: str, gestor: GestorContingencia):
         self._nombre_tabla = nombre_tabla  # «#nombreTabla»: tabla principal que mapea la subclase
-
-    @property
-    def nombre_tabla(self) -> str:
-        return self._nombre_tabla
+        self._gestor = gestor  # «#gestor»: respalda las escrituras fallidas
 
     @abstractmethod
     def insertar(self, objeto: T) -> int:
         """Inserta el objeto y devuelve su id."""
 
     @abstractmethod
-    def actualizar(self, objeto: T) -> None:
-        """Actualiza el objeto."""
+    def actualizar(self, objeto: T) -> bool:
+        """Actualiza el objeto; ``False`` si no existe."""
 
     @abstractmethod
     def buscar_por_id(self, id: int) -> T:
@@ -88,47 +88,55 @@ class Mapeador(ABC, Generic[T]):  # noqa: UP046 - el modelo la define como Gener
     def buscar_por_filtro(self, filtro: str) -> list[T]:
         """Devuelve los objetos que coinciden con el filtro."""
 
-    def existe(self, id: int) -> bool:
+    @abstractmethod
+    def _a_contenido(self, operacion: str, objeto: T) -> str:
+        """Serializa el objeto como el JSON de una sola línea que se respalda (sin ``codigoSeguridad``)."""
+
+    def _existe(self, id: int) -> bool:
         """Indica si existe un registro con el id en ``nombre_tabla``."""
         tabla = connection.ops.quote_name(self._nombre_tabla)
         with connection.cursor() as cursor:
             cursor.execute(f"SELECT 1 FROM {tabla} WHERE id = %s", [id])  # noqa: S608 - tabla fija de la subclase
             return cursor.fetchone() is not None
 
+    def _respaldar(self, operacion: str, objeto: T) -> bool:
+        """Pide al gestor que respalde la escritura fallida de ``objeto``; ``False`` si el medio no está disponible."""
+        return self._gestor.respaldar(f"{self._RAIZ}.{operacion}", self._a_contenido(operacion, objeto))
+
+    def _escribir[R](self, operacion: str, objeto: T, accion: Callable[[], R]) -> R:
+        """Ejecuta la escritura en una transacción; si la BD falla (RT04) respalda el evento y avisa.
+
+        Lanza ``ContingenciaActivaError`` cuando el evento quedó respaldado. Si el medio de respaldo no está
+        disponible se propaga el error original de la BD.
+
+        D-33: si la transacción externa ya había escrito otras filas, **no se respalda**: el rollback las descartaría y
+        el evento quedaría huérfano (su sincronización fallaría siempre y bloquearía el respaldo). Tampoco se
+        respalda dentro de una operación reversible (la unidad de trabajo de la migración): se revierte. En ambos
+        casos se lanza la misma ``ContingenciaActivaError`` (503) sin evento y el usuario reintenta.
+        """
+        previas = hay_escrituras_previas()
+        reversible = es_reversible()
+        try:
+            with transaction.atomic():
+                resultado = accion()
+        except (OperationalError, InterfaceError) as exc:
+            if previas or reversible:
+                raise ContingenciaActivaError(
+                    "La base de datos no está disponible; la operación no se aplicó y no quedó respaldada. "
+                    "Intente de nuevo"
+                ) from exc
+            if not self._respaldar(operacion, objeto):
+                raise
+            raise ContingenciaActivaError(
+                "La base de datos no está disponible; la operación quedó respaldada y se aplicará al recuperarse"
+            ) from exc
+        registrar_escritura()
+        return resultado
+
 
 # --------------------------------------------------------------------------------------------------
 # Auxiliares
 # --------------------------------------------------------------------------------------------------
-
-
-def con_contingencia[R](
-    gestor: GestorContingencia, tipo_evento: str, contenido: Callable[[], str], accion: Callable[[], R]
-) -> R:
-    """Ejecuta la escritura en una transacción; si la BD falla (RT04) respalda el evento y avisa.
-
-    ``tipo_evento`` es ``"<Agregado>.<operacion>"``. Lanza ``ContingenciaActivaError`` cuando el evento
-    quedó respaldado (RN-29, RN-30).
-
-    D-33: si la transacción externa ya había escrito otras filas, **no se respalda**: el rollback las descartaría y
-    el evento quedaría huérfano (su sincronización fallaría siempre y bloquearía el respaldo). Se lanza la misma
-    ``ContingenciaActivaError`` (503) pero sin evento; el usuario reintenta. Así todo evento respaldado es
-    autosuficiente.
-    """
-    previas = hay_escrituras_previas()
-    try:
-        with transaction.atomic():
-            resultado = accion()
-    except (OperationalError, InterfaceError) as exc:
-        if previas:
-            raise ContingenciaActivaError(
-                "La base de datos no está disponible; la operación no se aplicó y no quedó respaldada. Intente de nuevo"
-            ) from exc
-        gestor.respaldar(tipo_evento, contenido())
-        raise ContingenciaActivaError(
-            "La base de datos no está disponible; la operación quedó respaldada y se aplicará al recuperarse"
-        ) from exc
-    registrar_escritura()
-    return resultado
 
 
 def traducir_unico[R](accion: Callable[[], R]) -> R:
@@ -144,26 +152,33 @@ def traducir_unico[R](accion: Callable[[], R]) -> R:
         raise
 
 
-def traducir_restauracion[**P, R](restaurar: Callable[P, R]) -> Callable[P, R]:
-    """Decorador de ``restaurar``: un evento respaldado malformado (JSON inválido, claves o tipos que faltan) o que
-    rompe una restricción de la BD distinta de UNIQUE (``IntegrityError``/``DataError``) se convierte en
-    ``ReglaNegocioError``, para que la sincronización lo trate como evento fallido (D-27, RN-30) y no como un 500.
-    ``DuplicadoError``, los demás errores de dominio y las caídas de conexión pasan intactos."""
+def traducir_restauracion[**P](restaurar: Callable[P, None]) -> Callable[P, bool]:
+    """Decorador de ``restaurar``: devuelve ``True`` si el evento respaldado se reaplicó.
+
+    Un evento malformado (JSON inválido, claves o tipos que faltan), que rompe una regla del dominio o una restricción
+    de la BD (UNIQUE incluida) devuelve ``False``, para que la sincronización lo trate como evento fallido (RN-37) y
+    no como un 500. Las caídas de conexión se traducen a ``ContingenciaActivaError`` (503).
+    """
 
     @functools.wraps(restaurar)
-    def envuelta(*args: P.args, **kwargs: P.kwargs) -> R:
+    def envuelta(*args: P.args, **kwargs: P.kwargs) -> bool:
         try:
-            return restaurar(*args, **kwargs)
-        except (KeyError, ValueError, TypeError, AttributeError, ArithmeticError) as exc:
-            raise ReglaNegocioError(f"El contenido del evento respaldado es inválido ({type(exc).__name__}).") from exc
-        except (IntegrityError, DataError) as exc:
-            raise ReglaNegocioError("El evento respaldado viola una restricción de la base de datos.") from exc
+            restaurar(*args, **kwargs)
+        except (OperationalError, InterfaceError) as exc:
+            raise ContingenciaActivaError(
+                "La base de datos no está disponible; el evento respaldado no se pudo restaurar"
+            ) from exc
+        except (KeyError, ValueError, TypeError, AttributeError, ArithmeticError, ErrorDominio):
+            return False
+        except (IntegrityError, DataError):
+            return False
+        return True
 
     return envuelta
 
 
 def actualizado(filas: int, que: str, id: int | None) -> None:
-    """Falla con ``NoEncontradoError`` si un UPDATE no tocó ninguna fila."""
+    """Falla con ``NoEncontradoError`` si un UPDATE no tocó ninguna fila (``actualizar`` lo traduce a ``False``)."""
     if not filas:
         raise NoEncontradoError(f"No existe {que} {id}")
 

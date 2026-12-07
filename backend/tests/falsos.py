@@ -1,5 +1,5 @@
 """Dobles de prueba en memoria: un Repositorio*EnMemoria por interfaz, UnidadDeTrabajo falsa y
-adaptadores falsos de las 5 interfaces de integración (comportamiento de D-06).
+adaptadores falsos de las 6 interfaces de integración (comportamiento de D-06).
 
 Los usan las pruebas del dominio y, en las fases siguientes, las del servicio.
 """
@@ -7,17 +7,18 @@ Los usan las pruebas del dominio y, en las fases siguientes, las del servicio.
 from __future__ import annotations
 
 import uuid
-from datetime import date, datetime
+from datetime import date
 from decimal import Decimal
 
 from chibchaweb.dominio.cuentas import Cliente, Distribuidor, Empleado, Franquicia, MedioPago, Rol, Usuario
 from chibchaweb.dominio.dominios_web import SolicitudDominio
-from chibchaweb.dominio.errores import AutorizacionFallidaError, ErrorDominio, NoEncontradoError
-from chibchaweb.dominio.facturacion import Comision, Pago
+from chibchaweb.dominio.errores import AutorizacionFallidaError, NoEncontradoError
+from chibchaweb.dominio.facturacion import Comision
 from chibchaweb.dominio.hospedaje import PaqueteHosting, PlanPago, SitioWeb, Suscripcion
 from chibchaweb.dominio.integraciones import (
     FuenteLegada,
     IdentidadExterna,
+    Notificador,
     PasarelaPago,
     ProveedorAutenticacion,
     RegistradorDominio,
@@ -80,7 +81,7 @@ def roles_estandar() -> list[Rol]:
             "Gestión", 1, ["GESTIONAR_EMPLEADOS", "GESTIONAR_DISTRIBUIDORES", "CONSULTAR_REGISTROS", "REGISTRAR_TICKET"]
         ),
         Rol("Soporte", 2, ["ATENDER_TICKETS", "REGISTRAR_TICKET"]),
-        Rol("Administrador", 3, ["MIGRAR_DATOS", "GESTIONAR_CONTINGENCIA", "REGISTRAR_TICKET"]),
+        Rol("Administrador", 3, ["CONSULTAR_REGISTROS", "MIGRAR_DATOS", "GESTIONAR_CONTINGENCIA", "REGISTRAR_TICKET"]),
     ]
 
 
@@ -96,7 +97,7 @@ class _AlmacenEnMemoria:
         self.objetos: dict[int, object] = {}
         self.restaurados: list[str] = []
         self.fallar_con: Exception | None = None
-        self.fallar_restaurar_en: int | None = None  # índice (0-based) del restaurar que falla
+        self.fallar_restaurar_en: int | None = None  # índice (0-based) del restaurar que devuelve False
         self._siguiente = 1
 
     def _quizas_fallar(self) -> None:
@@ -111,11 +112,12 @@ class _AlmacenEnMemoria:
         self.objetos[objeto.id] = objeto
         return objeto.id
 
-    def _guardar(self, objeto) -> None:
+    def _guardar(self, objeto) -> bool:
         self._quizas_fallar()
         if objeto.id not in self.objetos:
-            raise NoEncontradoError(f"No existe el objeto {objeto.id}")
+            return False
         self.objetos[objeto.id] = objeto
+        return True
 
     def _buscar(self, id: int):
         try:
@@ -123,10 +125,11 @@ class _AlmacenEnMemoria:
         except KeyError:
             raise NoEncontradoError(f"No existe el objeto {id}") from None
 
-    def _restaurar(self, contenido: str) -> None:
+    def _restaurar(self, contenido: str) -> bool:
         if self.fallar_restaurar_en is not None and len(self.restaurados) == self.fallar_restaurar_en:
-            raise ErrorDominio("Falla simulada al restaurar")
+            return False
         self.restaurados.append(contenido)
+        return True
 
     @staticmethod
     def _coincide(filtro: str, *textos: object) -> bool:
@@ -143,8 +146,8 @@ class RepositorioUsuarioEnMemoria(_AlmacenEnMemoria, RepositorioUsuario):
     def insertar(self, objeto: Usuario) -> int:
         return self._guardar_nuevo(objeto)
 
-    def actualizar(self, objeto: Usuario) -> None:
-        self._guardar(objeto)
+    def actualizar(self, objeto: Usuario) -> bool:
+        return self._guardar(objeto)
 
     def buscar_por_id(self, id: int) -> Usuario:
         return self._buscar(id)
@@ -168,10 +171,6 @@ class RepositorioUsuarioEnMemoria(_AlmacenEnMemoria, RepositorioUsuario):
             None,
         )
 
-    def inactivar(self, id: int) -> None:
-        self._quizas_fallar()
-        self._buscar(id).inactivar()
-
     def buscar_por_correo(self, correo: str) -> Usuario | None:
         correo = (correo or "").strip().lower()
         return next((u for u in self.objetos.values() if u.correo == correo), None)
@@ -185,22 +184,29 @@ class RepositorioUsuarioEnMemoria(_AlmacenEnMemoria, RepositorioUsuario):
     def buscar_distribuidores(self, filtro: str) -> list[Distribuidor]:
         return [u for u in self.buscar_por_filtro(filtro) if isinstance(u, Distribuidor)]
 
-    def restaurar(self, contenido: str) -> None:
-        self._restaurar(contenido)
+    def buscar_distribuidores_por_liquidar(self, fecha: date) -> list[Distribuidor]:
+        return [u for u in self.objetos.values() if isinstance(u, Distribuidor) and u.requiere_liquidacion(fecha)]
+
+    def restaurar(self, contenido: str) -> bool:
+        return self._restaurar(contenido)
 
 
 class RepositorioSuscripcionEnMemoria(_AlmacenEnMemoria, RepositorioSuscripcion):
-    def __init__(self):
-        super().__init__()
-        self.pagos: dict[int, Pago] = {}
-
     def insertar(self, objeto: Suscripcion) -> int:
         if objeto.sitio.id is None:
             objeto.sitio.id = len(self.objetos) + 1
+        for pago in objeto.pagos:
+            if pago.id is None:
+                pago.id = self._id_pago()
         return self._guardar_nuevo(objeto)
 
-    def actualizar(self, objeto: Suscripcion) -> None:
-        self._guardar(objeto)
+    def actualizar(self, objeto: Suscripcion) -> bool:
+        guardado = self._guardar(objeto)
+        if guardado:
+            for pago in objeto.pagos:
+                if pago.id is None:
+                    pago.id = self._id_pago()
+        return guardado
 
     def buscar_por_id(self, id: int) -> Suscripcion:
         return self._buscar(id)
@@ -208,26 +214,8 @@ class RepositorioSuscripcionEnMemoria(_AlmacenEnMemoria, RepositorioSuscripcion)
     def buscar_por_filtro(self, filtro: str) -> list[Suscripcion]:
         return [s for s in self.objetos.values() if self._coincide(filtro, s.sitio.subdominio, s.titular.nombre)]
 
-    def buscar_vencidas(self, fecha: date) -> list[Suscripcion]:
-        return [s for s in self.objetos.values() if s.activa and s.esta_vencida(fecha)]
-
-    def registrar_pago(self, pago: Pago) -> None:
-        self._quizas_fallar()
-        if pago.id is None:
-            pago.id = len(self.pagos) + 1
-        self.pagos[pago.id] = pago
-
-    def buscar_pagos_para_comision(self, distribuidor: Distribuidor, inicio: date, fin: date) -> list[Pago]:
-        resultado = []
-        for suscripcion in self.objetos.values():
-            titular_distribuidor = suscripcion.titular.distribuidor
-            if titular_distribuidor is None or titular_distribuidor.id != distribuidor.id:
-                continue
-            for pago in suscripcion.pagos:
-                fecha = pago.fecha.date() if isinstance(pago.fecha, datetime) else pago.fecha
-                if pago.esta_disponible_para_comision() and inicio <= fecha <= fin:
-                    resultado.append(pago)
-        return resultado
+    def buscar_por_cobrar(self, fecha: date) -> list[Suscripcion]:
+        return [s for s in self.objetos.values() if s.requiere_cobro(fecha)]
 
     def buscar_sitio(self, id: int) -> SitioWeb:
         for suscripcion in self.objetos.values():
@@ -235,20 +223,22 @@ class RepositorioSuscripcionEnMemoria(_AlmacenEnMemoria, RepositorioSuscripcion)
                 return suscripcion.sitio
         raise NoEncontradoError(f"No existe el sitio {id}")
 
-    def restaurar(self, contenido: str) -> None:
-        self._restaurar(contenido)
+    def restaurar(self, contenido: str) -> bool:
+        return self._restaurar(contenido)
+
+    def _id_pago(self) -> int:
+        return 1 + max((p.id or 0 for s in self.objetos.values() for p in s.pagos), default=0)
 
 
 class RepositorioComisionEnMemoria(_AlmacenEnMemoria, RepositorioComision):
-    def __init__(self):
-        super().__init__()
-        self.cheques_registrados: list[int] = []
-
     def insertar(self, objeto: Comision) -> int:
         return self._guardar_nuevo(objeto)
 
-    def actualizar(self, objeto: Comision) -> None:
-        self._guardar(objeto)
+    def actualizar(self, objeto: Comision) -> bool:
+        guardado = self._guardar(objeto)
+        if guardado and objeto.cheque is not None and objeto.cheque.id is None:
+            objeto.cheque.id = 1 + max((c.cheque.id or 0 for c in self.objetos.values() if c.cheque), default=0)
+        return guardado
 
     def buscar_por_id(self, id: int) -> Comision:
         return self._buscar(id)
@@ -256,42 +246,36 @@ class RepositorioComisionEnMemoria(_AlmacenEnMemoria, RepositorioComision):
     def buscar_por_filtro(self, filtro: str) -> list[Comision]:
         return [c for c in self.objetos.values() if self._coincide(filtro, c.beneficiario.nombre, c.nombre_categoria)]
 
-    def registrar_cheque(self, comision: Comision) -> None:
-        self._quizas_fallar()
-        if comision.cheque is not None and comision.cheque.id is None:
-            comision.cheque.id = len(self.cheques_registrados) + 1
-        self.cheques_registrados.append(comision.id)
-
-    def restaurar(self, contenido: str) -> None:
-        self._restaurar(contenido)
+    def restaurar(self, contenido: str) -> bool:
+        return self._restaurar(contenido)
 
 
 class RepositorioSolicitudDominioEnMemoria(_AlmacenEnMemoria, RepositorioSolicitudDominio):
     def insertar(self, objeto: SolicitudDominio) -> int:
         return self._guardar_nuevo(objeto)
 
-    def actualizar(self, objeto: SolicitudDominio) -> None:
-        self._guardar(objeto)
+    def actualizar(self, objeto: SolicitudDominio) -> bool:
+        return self._guardar(objeto)
 
     def buscar_por_id(self, id: int) -> SolicitudDominio:
         return self._buscar(id)
 
     def buscar_por_filtro(self, filtro: str) -> list[SolicitudDominio]:
-        return [s for s in self.objetos.values() if self._coincide(filtro, s.nombre_completo(), s.estado.value)]
+        return [s for s in self.objetos.values() if self._coincide(filtro, s.dominio_completo(), s.estado.value)]
 
     def buscar_por_solicitante(self, id_cliente: int) -> list[SolicitudDominio]:
         return [s for s in self.objetos.values() if s.solicitante.id == id_cliente]
 
-    def restaurar(self, contenido: str) -> None:
-        self._restaurar(contenido)
+    def restaurar(self, contenido: str) -> bool:
+        return self._restaurar(contenido)
 
 
 class RepositorioTicketEnMemoria(_AlmacenEnMemoria, RepositorioTicket):
     def insertar(self, objeto: Ticket) -> int:
         return self._guardar_nuevo(objeto)
 
-    def actualizar(self, objeto: Ticket) -> None:
-        self._guardar(objeto)
+    def actualizar(self, objeto: Ticket) -> bool:
+        return self._guardar(objeto)
 
     def buscar_por_id(self, id: int) -> Ticket:
         return self._buscar(id)
@@ -308,13 +292,16 @@ class RepositorioTicketEnMemoria(_AlmacenEnMemoria, RepositorioTicket):
     def buscar_por_reportante(self, id_usuario: int) -> list[Ticket]:
         return [t for t in self.objetos.values() if t.reportante.id == id_usuario]
 
+    def restaurar(self, contenido: str) -> bool:
+        return self._restaurar(contenido)
+
 
 class RepositorioMigracionEnMemoria(_AlmacenEnMemoria, RepositorioMigracion):
     def insertar(self, objeto: ProcesoMigracion) -> int:
         return self._guardar_nuevo(objeto)
 
-    def actualizar(self, objeto: ProcesoMigracion) -> None:
-        self._guardar(objeto)
+    def actualizar(self, objeto: ProcesoMigracion) -> bool:
+        return self._guardar(objeto)
 
     def buscar_por_id(self, id: int) -> ProcesoMigracion:
         return self._buscar(id)
@@ -358,9 +345,6 @@ class RepositorioCatalogoEnMemoria(RepositorioCatalogo):
 
     def buscar_plan(self, id: int) -> PlanPago:
         return self._por_id(self.planes, id, "el plan")
-
-    def listar_franquicias(self) -> list[Franquicia]:
-        return list(self.franquicias)
 
     def buscar_franquicia(self, nombre: str) -> Franquicia:
         for franquicia in self.franquicias:
@@ -445,19 +429,34 @@ class PasarelaPagoFalsa(PasarelaPago):
 
 
 class RegistradorDominioFalso(RegistradorDominio):
-    """Rechaza (falla de red simulada) los dominios que contienen ``rechazo`` (D-06)."""
+    """Falla de red simulada (devuelve ``False``) con los documentos que contienen ``caida`` (D-06)."""
 
     def __init__(self):
         self.enviados: list[str] = []
 
-    def enviar(self, documento: str) -> None:
-        if "rechazo" in documento:
-            raise ConnectionError("Falla de red simulada en el registrador")
+    def enviar(self, documento: str) -> bool:
+        if "caida" in documento:
+            return False
         self.enviados.append(documento)
+        return True
+
+
+class NotificadorFalso(Notificador):
+    """Guarda los mensajes enviados; ``fallar = True`` simula un correo que no se entrega."""
+
+    def __init__(self):
+        self.enviados: list[tuple[str, str, str]] = []
+        self.fallar = False
+
+    def notificar(self, destinatario: str, asunto: str, mensaje: str) -> bool:
+        if self.fallar:
+            return False
+        self.enviados.append((destinatario, asunto, mensaje))
+        return True
 
 
 class FuenteLegadaFalsa(FuenteLegada):
-    """Fuente legada en memoria: devuelve las líneas ``TIPO|csv`` que se le den (P-12)."""
+    """Fuente legada en memoria: devuelve las líneas ``TIPO|csv`` que se le den ."""
 
     def __init__(self, registros: list[str] | None = None):
         self.registros = list(registros or [])

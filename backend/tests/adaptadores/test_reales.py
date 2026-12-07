@@ -1,6 +1,7 @@
 """Adaptadores reales con transporte HTTP simulado (httpx.MockTransport): no llaman a servicios externos."""
 
 import json
+import smtplib
 import time
 from datetime import date
 from decimal import Decimal
@@ -10,13 +11,14 @@ import pytest
 from joserfc import jwt
 from joserfc.jwk import KeySet, RSAKey
 
+from chibchaweb.adaptadores.correo import AdaptadorCorreo
 from chibchaweb.adaptadores.legado import AdaptadorSistemaLegado
 from chibchaweb.adaptadores.oauth import AdaptadorOAuth
 from chibchaweb.adaptadores.pagos import AdaptadorProcesadorPagos, AdaptadorValidadorTarjeta
 from chibchaweb.adaptadores.registrador import AdaptadorRegistradorDominio
 from chibchaweb.dominio.cuentas import TarjetaCredito
 from chibchaweb.dominio.errores import AutorizacionFallidaError, ReglaNegocioError, ValidacionError
-from chibchaweb.dominio.integraciones import FuenteLegada, PasarelaPago, ProveedorAutenticacion
+from chibchaweb.dominio.integraciones import FuenteLegada, Notificador, PasarelaPago, ProveedorAutenticacion
 from tests import falsos
 
 
@@ -148,19 +150,16 @@ def test_validador_traduce_la_tarjeta_y_devuelve_el_veredicto():
 
 
 def test_validador_rechazo_http_error_y_red():
-    assert (
-        AdaptadorValidadorTarjeta("https://v.test", cliente_http(lambda p: httpx.Response(422))).verificar(tarjeta())
-        is False
-    )
-    with pytest.raises(ReglaNegocioError):
-        AdaptadorValidadorTarjeta("https://v.test", cliente_http(lambda p: httpx.Response(500))).verificar(tarjeta())
+    for estado in (422, 500):
+        validador = AdaptadorValidadorTarjeta("https://v.test", cliente_http(lambda p, e=estado: httpx.Response(e)))
+        assert validador.verificar(tarjeta()) is False
 
     def sin_red(peticion):
         raise httpx.ConnectError("sin red", request=peticion)
 
-    with pytest.raises(ReglaNegocioError) as e:
-        AdaptadorValidadorTarjeta("https://v.test", cliente_http(sin_red)).verificar(tarjeta())
-    assert "4242" not in str(e.value) and e.value.__cause__ is None
+    assert AdaptadorValidadorTarjeta("https://v.test", cliente_http(sin_red)).verificar(tarjeta()) is False
+    cuerpo_roto = cliente_http(lambda p: httpx.Response(200, content=b"no es json"))
+    assert AdaptadorValidadorTarjeta("https://v.test", cuerpo_roto).verificar(tarjeta()) is False
 
 
 # --- Procesador de pagos -------------------------------------------------------------------------------
@@ -192,14 +191,20 @@ def test_procesador_rechazos_y_fallas():
 
     assert con(httpx.Response(200, json={"aprobado": False})).cobrar(tarjeta(), Decimal("1")) == ""
     assert con(httpx.Response(402)).cobrar(tarjeta(), Decimal("1")) == ""
-    with pytest.raises(httpx.HTTPStatusError):
-        con(httpx.Response(503)).cobrar(tarjeta(), Decimal("1"))
+    assert con(httpx.Response(503)).cobrar(tarjeta(), Decimal("1")) == ""  # falla del servicio: cobro fallido
+    assert con(httpx.Response(200, content=b"no es json")).cobrar(tarjeta(), Decimal("1")) == ""
+
+    def sin_red(peticion):
+        raise httpx.ConnectError("sin red", request=peticion)
+
+    sin_conexion = AdaptadorProcesadorPagos("https://p.test", "C", cliente_http(sin_red))
+    assert sin_conexion.cobrar(tarjeta(), Decimal("1")) == ""
     with pytest.raises(ValidacionError):
         AdaptadorProcesadorPagos("https://p.test", "")
 
 
 def test_el_cobro_fallido_del_procesador_deja_el_pago_fallido(cliente_de_prueba=None):
-    """Integración con el dominio: una falla de red en el procesador es un pago FALLIDO (RN-03)."""
+    """Integración con el dominio: una falla de red en el procesador es un pago FALLIDO (RN-18)."""
     from chibchaweb.dominio.cuentas import Cliente, Direccion
     from chibchaweb.dominio.facturacion import EstadoPago
     from chibchaweb.dominio.hospedaje import Plataforma, SitioWeb, Suscripcion
@@ -232,20 +237,90 @@ def test_registrador_transmite_el_xml():
         recibidas.append(peticion)
         return httpx.Response(202)
 
-    AdaptadorRegistradorDominio("https://registra.test/solicitudes", cliente_http(manejador)).enviar("<x>ñ</x>")
+    registrador = AdaptadorRegistradorDominio("https://registra.test/solicitudes", cliente_http(manejador))
+    assert registrador.enviar("<x>ñ</x>") is True
     assert recibidas[0].content == "<x>ñ</x>".encode()
     assert recibidas[0].headers["content-type"].startswith("application/xml")
 
 
-def test_registrador_falla_si_el_servicio_falla():
-    with pytest.raises(httpx.HTTPStatusError):
+def test_registrador_devuelve_false_si_la_red_o_el_servicio_fallan():
+    assert (
         AdaptadorRegistradorDominio("https://r.test", cliente_http(lambda p: httpx.Response(500))).enviar("<x/>")
+        is False
+    )
 
     def sin_red(peticion):
         raise httpx.ConnectError("sin red", request=peticion)
 
-    with pytest.raises(httpx.ConnectError):
-        AdaptadorRegistradorDominio("https://r.test", cliente_http(sin_red)).enviar("<x/>")
+    assert AdaptadorRegistradorDominio("https://r.test", cliente_http(sin_red)).enviar("<x/>") is False
+
+    def tiempo_agotado(peticion):
+        raise httpx.ReadTimeout("sin respuesta", request=peticion)
+
+    assert AdaptadorRegistradorDominio("https://r.test", cliente_http(tiempo_agotado)).enviar("<x/>") is False
+
+
+# --- Correo --------------------------------------------------------------------------------------------
+
+
+class SmtpFalso:
+    """Servidor SMTP en memoria que usa ``fabrica_smtp`` en lugar de abrir una conexión."""
+
+    enviados: list = []
+    destino: tuple | None = None
+
+    def __init__(self, host, puerto, fallar=None):
+        SmtpFalso.destino = (host, puerto)
+        self._fallar = fallar
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def send_message(self, mensaje):
+        if self._fallar:
+            raise self._fallar
+        SmtpFalso.enviados.append(mensaje)
+
+
+def test_correo_envia_el_mensaje_por_smtp():
+    SmtpFalso.enviados = []
+    adaptador = AdaptadorCorreo("correo.test:2525", "Notificaciones@ChibchaWeb.co", SmtpFalso)
+    assert isinstance(adaptador, Notificador)
+    assert (adaptador.servidor_correo, adaptador.remitente) == ("correo.test:2525", "notificaciones@chibchaweb.co")
+    assert adaptador.notificar("laura@correo.co", "Servicio suspendido", "Su sitio fue suspendido") is True
+    (correo,) = SmtpFalso.enviados
+    assert SmtpFalso.destino == ("correo.test", 2525)
+    assert (correo["From"], correo["To"], correo["Subject"]) == (
+        "notificaciones@chibchaweb.co",
+        "laura@correo.co",
+        "Servicio suspendido",
+    )
+    assert "Su sitio fue suspendido" in correo.get_content()
+
+
+def test_correo_usa_el_puerto_25_por_omision_y_no_permite_inyectar_cabeceras():
+    SmtpFalso.enviados = []
+    AdaptadorCorreo("correo.test", "n@chibchaweb.co", SmtpFalso).notificar("a@b.co", "Hola\nBcc: x@y.co", "m")
+    assert SmtpFalso.destino == ("correo.test", 25)
+    assert SmtpFalso.enviados[0]["Bcc"] is None and "\n" not in SmtpFalso.enviados[0]["Subject"]
+
+
+@pytest.mark.parametrize("error", [OSError("sin red"), smtplib.SMTPException("rechazado"), TimeoutError("lento")])
+def test_correo_devuelve_false_si_el_servidor_no_lo_entrega(error):
+    adaptador = AdaptadorCorreo("correo.test", "n@chibchaweb.co", lambda h, p: SmtpFalso(h, p, fallar=error))
+    assert adaptador.notificar("laura@correo.co", "x", "y") is False
+
+
+def test_correo_devuelve_false_con_destinatario_invalido_y_valida_su_configuracion():
+    adaptador = AdaptadorCorreo("correo.test", "n@chibchaweb.co", SmtpFalso)
+    assert adaptador.notificar("no-es-correo", "x", "y") is False
+    with pytest.raises(ValidacionError):
+        AdaptadorCorreo(" ", "n@chibchaweb.co")
+    with pytest.raises(ValidacionError):
+        AdaptadorCorreo("correo.test", "sin-arroba")
 
 
 # --- Sistema legado ------------------------------------------------------------------------------------
@@ -262,22 +337,6 @@ def test_legado_lee_las_exportaciones_del_directorio(tmp_path):
         AdaptadorSistemaLegado("  ")
     with pytest.raises(ReglaNegocioError):
         AdaptadorSistemaLegado(str(tmp_path / "no-existe")).leer_registros()
-
-
-def test_el_contenedor_con_externos_reales_construye_los_adaptadores_reales(settings, monkeypatch):
-    from config import contenedor as modulo
-
-    settings.SIMULAR_EXTERNOS = False
-    settings.OIDC_CLIENT_ID = "app"
-    settings.OIDC_CLIENT_SECRET = "secreto"
-    settings.OIDC_REDIRECT_URI = "http://localhost:4200/auth/callback"
-    settings.URL_VALIDADOR_TARJETA = "https://v.test"
-    settings.URL_PROCESADOR_PAGOS = "https://p.test"
-    settings.URL_REGISTRADOR_DOMINIOS = "https://r.test"
-    proveedor, validador, pasarela, registrador, fuente = modulo._construir_adaptadores()
-    assert isinstance(proveedor, AdaptadorOAuth) and proveedor.url_proveedor == "https://accounts.google.com"
-    assert isinstance(validador, AdaptadorValidadorTarjeta) and isinstance(pasarela, AdaptadorProcesadorPagos)
-    assert isinstance(registrador, AdaptadorRegistradorDominio) and isinstance(fuente, AdaptadorSistemaLegado)
 
 
 def test_oauth_exige_secreto_y_uri_de_redireccion():

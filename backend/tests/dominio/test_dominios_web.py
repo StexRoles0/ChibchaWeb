@@ -1,4 +1,4 @@
-"""Solicitud de dominio y Builder del XML: RN-16, RN-17 y RN-18."""
+"""Solicitud de dominio y Builder del XML: RN-16, RN-17 y RN-22."""
 
 import xml.etree.ElementTree as ET
 from datetime import date, datetime
@@ -18,15 +18,15 @@ def _solicitud(cliente, nombre="tiendalaura", extension=".co"):
     return SolicitudDominio(nombre, extension, cliente, fecha_solicitud=FECHA)
 
 
-# --- RN-16 formato ----------------------------------------------------------------------------
+# --- RN-21 formato -----------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
     ("nombre", "extension"),
     [("tiendalaura", ".co"), ("a", ".com"), ("mi-tienda-2", ".net"), ("x" * 63, ".org"), ("TiendaLaura", "co")],
 )
-def test_rn16_formatos_validos(cliente, nombre, extension):
-    assert _solicitud(cliente, nombre, extension).validar_formato() is True
+def test_rn21_formatos_validos(cliente, nombre, extension):
+    assert _solicitud(cliente, nombre, extension).es_valida() is True
 
 
 @pytest.mark.parametrize(
@@ -43,53 +43,59 @@ def test_rn16_formatos_validos(cliente, nombre, extension):
         ("tienda", ""),
     ],
 )
-def test_rn16_formatos_invalidos_lanzan_validacion_con_el_campo_que_fallo(cliente, nombre, extension):
-    with pytest.raises(ValidacionError) as error:
-        _solicitud(cliente, nombre, extension).validar_formato()
-    assert error.value.campo == ("extension" if nombre in ("tienda",) else "nombre")
+def test_rn21_formatos_invalidos_devuelven_false(cliente, nombre, extension):
+    assert _solicitud(cliente, nombre, extension).es_valida() is False
 
 
-def test_rn16_si_fallan_los_dos_campos_se_informa_el_nombre(cliente):
-    with pytest.raises(ValidacionError) as error:
-        _solicitud(cliente, "-x", ".io").validar_formato()
-    assert error.value.campo == "nombre"
-
-
-def test_rn16_nombre_se_guarda_en_minusculas(cliente):
+def test_rn21_nombre_se_guarda_en_minusculas(cliente):
     s = _solicitud(cliente, " TiendaLaura ", "CO")
-    assert s.nombre == "tiendalaura" and s.extension == ".co" and s.nombre_completo() == "tiendalaura.co"
+    assert s.nombre == "tiendalaura" and s.extension == ".co" and s.dominio_completo() == "tiendalaura.co"
 
 
-# --- RN-17 estados ----------------------------------------------------------------------------
+# --- RN-23 estados ----------------------------------------------------------------------------
 
 
 @freeze_time("2026-11-16 16:00:00")
-def test_rn17_envio_exitoso_queda_enviada_con_fecha(cliente):
+def test_rn23_envio_exitoso_queda_enviada_con_fecha(cliente):
     s = _solicitud(cliente)
-    assert s.esta_pendiente() and s.estado is EstadoSolicitud.REGISTRADA and s.fecha_envio is None
+    assert s.requiere_envio() and s.estado is EstadoSolicitud.REGISTRADA and s.fecha_envio is None
     registrador = RegistradorDominioFalso()
-    s.enviar_a(registrador, "<xml/>")
-    assert s.estado is EstadoSolicitud.ENVIADA and not s.esta_pendiente()
+    assert s.enviar(registrador, "<xml/>") is True
+    assert s.estado is EstadoSolicitud.ENVIADA and not s.requiere_envio()
     assert s.fecha_envio == datetime(2026, 11, 16, 11, 0, tzinfo=ZONA)
     assert registrador.enviados == ["<xml/>"]
 
 
-def test_rn17_falla_de_red_queda_fallida(cliente):
-    s = _solicitud(cliente, "rechazo")
-    s.enviar_a(RegistradorDominioFalso(), s.construir_documento(ConstructorXML()))
-    assert s.estado is EstadoSolicitud.FALLIDA and s.fecha_envio is None
+def test_rn23_falla_de_red_queda_pendiente_de_reenvio_y_devuelve_false(cliente):
+    s = _solicitud(cliente, "caida")
+    assert s.enviar(RegistradorDominioFalso(), s.generar_documento(ConstructorXML())) is False
+    assert s.estado is EstadoSolicitud.PENDIENTE_REENVIO and s.fecha_envio is None
+    assert s.requiere_envio() is True
 
 
-@pytest.mark.parametrize("estado", [EstadoSolicitud.ENVIADA, EstadoSolicitud.FALLIDA])
-def test_rn17_solo_se_envia_una_pendiente(cliente, estado):
-    s = SolicitudDominio("tienda", ".co", cliente, id=1, estado=estado)
-    with pytest.raises(EstadoInvalidoError):
-        s.enviar_a(RegistradorDominioFalso(), "<xml/>")
+def test_rn23_una_pendiente_de_reenvio_se_puede_reenviar(cliente):
+    s = SolicitudDominio("tienda", ".co", cliente, id=1, estado=EstadoSolicitud.PENDIENTE_REENVIO)
+    assert s.requiere_envio() is True
+    assert s.enviar(RegistradorDominioFalso(), "<xml/>") is True
+    assert s.estado is EstadoSolicitud.ENVIADA and s.fecha_envio is not None
 
 
-def test_rn17_documento_vacio_falla(cliente):
-    with pytest.raises(ValidacionError):
-        _solicitud(cliente).enviar_a(RegistradorDominioFalso(), "  ")
+def test_rn23_una_excepcion_del_registrador_tambien_deja_pendiente(cliente):
+    class RegistradorRoto(RegistradorDominioFalso):
+        def enviar(self, documento):
+            raise TimeoutError("sin respuesta")
+
+    s = _solicitud(cliente)
+    assert s.enviar(RegistradorRoto(), "<xml/>") is False
+    assert s.estado is EstadoSolicitud.PENDIENTE_REENVIO
+
+
+def test_rn23_una_enviada_no_se_vuelve_a_enviar(cliente):
+    s = SolicitudDominio("tienda", ".co", cliente, id=1, estado=EstadoSolicitud.ENVIADA, fecha_envio=FECHA)
+    registrador = RegistradorDominioFalso()
+    assert s.requiere_envio() is False
+    assert s.enviar(registrador, "<xml/>") is False
+    assert s.estado is EstadoSolicitud.ENVIADA and registrador.enviados == []
 
 
 def test_solicitud_validaciones(cliente):
@@ -99,14 +105,14 @@ def test_solicitud_validaciones(cliente):
         SolicitudDominio("a", ".co", cliente, estado="ENVIADA")  # type: ignore[arg-type]
     s = _solicitud(cliente)
     assert s.solicitante is cliente and s.fecha_solicitud == FECHA and "tiendalaura.co" in repr(s)
-    assert [e.value for e in EstadoSolicitud] == ["REGISTRADA", "ENVIADA", "FALLIDA"]
+    assert [e.value for e in EstadoSolicitud] == ["REGISTRADA", "ENVIADA", "PENDIENTE_REENVIO"]
 
 
-# --- RN-18 Builder -----------------------------------------------------------------------------
+# --- RN-22 Builder -----------------------------------------------------------------------------
 
 
-def test_rn18_director_produce_el_xml_del_anexo(cliente):
-    xml = _solicitud(cliente).construir_documento(ConstructorXML())
+def test_rn22_director_produce_el_xml_del_anexo(cliente):
+    xml = _solicitud(cliente).generar_documento(ConstructorXML())
     assert xml == (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         "<solicitudDominio>\n"
@@ -119,7 +125,7 @@ def test_rn18_director_produce_el_xml_del_anexo(cliente):
     assert raiz.find("dominio/nombre").text == "tiendalaura"
 
 
-def test_rn18_director_llama_los_pasos_en_orden(cliente):
+def test_rn22_director_llama_los_pasos_en_orden(cliente):
     class ConstructorEspia(ConstructorSolicitud):
         def __init__(self):
             self.pasos = []
@@ -141,7 +147,7 @@ def test_rn18_director_llama_los_pasos_en_orden(cliente):
             return "DOC"
 
     espia = ConstructorEspia()
-    assert _solicitud(cliente).construir_documento(espia) == "DOC"
+    assert _solicitud(cliente).generar_documento(espia) == "DOC"
     assert espia.pasos == [
         "iniciar",
         ("solicitante", cliente),
@@ -151,12 +157,7 @@ def test_rn18_director_llama_los_pasos_en_orden(cliente):
     ]
 
 
-def test_rn18_no_construye_si_el_formato_es_invalido(cliente):
-    with pytest.raises(ValidacionError):
-        _solicitud(cliente, "-mal").construir_documento(ConstructorXML())
-
-
-def test_rn18_constructor_xml_escapa_y_controla_su_ciclo(nuevo_cliente):
+def test_rn22_constructor_xml_escapa_y_controla_su_ciclo(nuevo_cliente):
     c = ConstructorXML()
     assert c.contenido == ""
     with pytest.raises(EstadoInvalidoError):

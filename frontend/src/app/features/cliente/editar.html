@@ -10,16 +10,16 @@
 
   <div class="tarjeta">
     <div class="pestanas" role="tablist" aria-label="Qué quieres modificar">
-      @for (t of pestanas; track t.categoria; let i = $index) {
+      @for (t of pestanas; track t.clave; let i = $index) {
         <button
           type="button"
           role="tab"
           class="pestana"
-          [id]="'pestana-' + t.categoria"
-          [attr.aria-selected]="activa() === t.categoria"
-          [attr.aria-controls]="'panel-' + t.categoria"
-          [attr.tabindex]="activa() === t.categoria ? 0 : -1"
-          (click)="cambiarPestana(t.categoria)"
+          [id]="'pestana-' + t.clave"
+          [attr.aria-selected]="activa() === t.clave"
+          [attr.aria-controls]="'panel-' + t.clave"
+          [attr.tabindex]="activa() === t.clave ? 0 : -1"
+          (click)="cambiarPestana(t.clave)"
           (keydown)="teclado($event, i)"
         >
           {{ t.etiqueta }}
@@ -73,7 +73,8 @@
           @case ('PAGO') {
             <form [formGroup]="formPago" (ngSubmit)="guardar()" novalidate id="formulario">
               <p class="nota">
-                Tarjeta actual: {{ store.perfil()?.tarjeta }}. Por seguridad, escribe de nuevo los
+                Tarjeta actual: {{ store.perfil()?.datosPago?.franquicia }}
+                {{ store.perfil()?.datosPago?.numeroTarjeta }}. Por seguridad, escribe de nuevo los
                 datos de la tarjeta; se vuelven a validar antes de guardarlos.
               </p>
               <app-campos-pago [form]="formPago" [errores]="erroresPago.errores()" />

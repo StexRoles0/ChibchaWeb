@@ -86,3 +86,19 @@ dd {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.fila-verificar {
+  display: flex;
+  gap: 12px;
+
+  input {
+    flex: 1;
+    min-width: 0;
+  }
+}
+
+.exito-texto {
+  margin: 6px 0 0;
+  font-weight: 600;
+  color: var(--verde);
+}

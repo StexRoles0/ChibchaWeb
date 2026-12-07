@@ -8,7 +8,8 @@
 --   · Foreign Key Mapping para asociaciones 1:1 y 1:N
 --   · Dependent Mapping para Rol.operaciones (rol_operacion)
 --   · Enumeraciones como VARCHAR con restricción CHECK
---   · Sin borrado en cascada: las bajas son lógicas (usuario.activo)
+--   · Sin borrado en cascada: las bajas son lógicas (usuario.activo,
+--     suscripcion.estado)
 -- =====================================================================
 
 -- ---------------------------------------------------------------------
@@ -66,10 +67,14 @@ CREATE TABLE usuario (
     fecha_modificacion  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- categoria guarda el nombre de la estrategia vigente (CategoriaDistribuidor).
 CREATE TABLE distribuidor (
-    id         INTEGER     PRIMARY KEY REFERENCES usuario (id),
-    documento  VARCHAR(20) NOT NULL UNIQUE,
-    codigo     VARCHAR(20) NOT NULL UNIQUE
+    id                         INTEGER     PRIMARY KEY REFERENCES usuario (id),
+    documento                  VARCHAR(20) NOT NULL UNIQUE,
+    codigo                     VARCHAR(20) NOT NULL UNIQUE,
+    categoria                  VARCHAR(10) NOT NULL DEFAULT 'BASICA' CHECK (categoria IN ('BASICA', 'PREMIUM')),
+    intentos_liquidacion       SMALLINT    NOT NULL DEFAULT 0 CHECK (intentos_liquidacion >= 0),
+    fecha_proxima_liquidacion  DATE        NOT NULL
 );
 
 CREATE TABLE empleado (
@@ -126,20 +131,22 @@ CREATE TABLE cliente (
 CREATE TABLE sitio_web (
     id              SERIAL PRIMARY KEY,
     subdominio      VARCHAR(120) NOT NULL UNIQUE,
-    dominio_propio  VARCHAR(255) UNIQUE,
     plataforma      VARCHAR(10)  NOT NULL CHECK (plataforma IN ('WINDOWS', 'UNIX'))
 );
 
 CREATE TABLE suscripcion (
-    id            SERIAL PRIMARY KEY,
-    id_titular    INTEGER NOT NULL REFERENCES cliente (id),
-    id_sitio      INTEGER NOT NULL UNIQUE REFERENCES sitio_web (id),
-    id_paquete    INTEGER NOT NULL REFERENCES paquete_hosting (id),
-    id_plan       INTEGER NOT NULL REFERENCES plan_pago (id),
-    fecha_inicio  DATE    NOT NULL,
-    fecha_corte   DATE    NOT NULL,
-    activa        BOOLEAN NOT NULL DEFAULT TRUE,
-    CHECK (fecha_corte >= fecha_inicio)
+    id                     SERIAL PRIMARY KEY,
+    id_titular             INTEGER     NOT NULL REFERENCES cliente (id),
+    id_sitio               INTEGER     NOT NULL UNIQUE REFERENCES sitio_web (id),
+    id_paquete             INTEGER     NOT NULL REFERENCES paquete_hosting (id),
+    id_plan                INTEGER     NOT NULL REFERENCES plan_pago (id),
+    fecha_inicio           DATE        NOT NULL,
+    fecha_corte            DATE        NOT NULL,
+    estado                 VARCHAR(12) NOT NULL DEFAULT 'ACTIVA' CHECK (estado IN ('ACTIVA', 'EN_MORA', 'SUSPENDIDA', 'CANCELADA')),
+    intentos_fallidos      SMALLINT    NOT NULL DEFAULT 0 CHECK (intentos_fallidos BETWEEN 0 AND 4),
+    fecha_proximo_intento  DATE,
+    CHECK (fecha_corte >= fecha_inicio),
+    CHECK (estado <> 'EN_MORA' OR fecha_proximo_intento IS NOT NULL)
 );
 
 -- ---------------------------------------------------------------------
@@ -188,7 +195,7 @@ CREATE TABLE solicitud_dominio (
     extension        VARCHAR(20) NOT NULL,
     fecha_solicitud  TIMESTAMP   NOT NULL DEFAULT CURRENT_TIMESTAMP,
     fecha_envio      TIMESTAMP,
-    estado           VARCHAR(12) NOT NULL CHECK (estado IN ('REGISTRADA', 'ENVIADA', 'FALLIDA')),
+    estado           VARCHAR(17) NOT NULL CHECK (estado IN ('REGISTRADA', 'ENVIADA', 'PENDIENTE_REENVIO')),
     CHECK (estado <> 'ENVIADA' OR fecha_envio IS NOT NULL)
 );
 
@@ -240,7 +247,10 @@ CREATE TABLE entrada_log (
 -- ---------------------------------------------------------------------
 -- Índices para las consultas frecuentes
 -- ---------------------------------------------------------------------
-CREATE INDEX idx_suscripcion_corte       ON suscripcion (fecha_corte) WHERE activa;
+CREATE INDEX idx_suscripcion_corte       ON suscripcion (fecha_corte) WHERE estado IN ('ACTIVA', 'EN_MORA');
+CREATE INDEX idx_suscripcion_reintento   ON suscripcion (fecha_proximo_intento) WHERE estado = 'EN_MORA';
+CREATE INDEX idx_distribuidor_liquidacion ON distribuidor (fecha_proxima_liquidacion);
+CREATE INDEX idx_solicitud_reenvio       ON solicitud_dominio (estado) WHERE estado = 'PENDIENTE_REENVIO';
 CREATE INDEX idx_pago_suscripcion_estado ON pago (id_suscripcion, estado);
 CREATE INDEX idx_ticket_estado           ON ticket (estado);
 CREATE INDEX idx_ticket_fecha            ON ticket (fecha_creacion);

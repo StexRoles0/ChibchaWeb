@@ -4,7 +4,7 @@ import { FormControl, Validators } from '@angular/forms';
 import { Campo } from './campo';
 import { DialogoConfirmacion } from './dialogo-confirmacion';
 import { EtiquetaEstado } from './etiqueta-estado';
-import { ErroresCampo, campoDelError } from './errores-formulario';
+import { ErroresCampo } from './errores-formulario';
 import { FormGroup } from '@angular/forms';
 
 describe('Campo', () => {
@@ -64,12 +64,15 @@ describe('ErroresCampo (422 por campo)', () => {
     });
   });
 
-  it('campoDelError: 422 usa `campo`; SUBDOMINIO_EN_USO apunta a sitio; otros no tienen campo', () => {
-    expect(
-      campoDelError({ estado: 422, codigo: 'VALIDACION', mensaje: '', campo: 'vencimiento' }),
-    ).toBe('vencimiento');
-    expect(campoDelError({ estado: 409, codigo: 'SUBDOMINIO_EN_USO', mensaje: '' })).toBe('sitio');
-    expect(campoDelError({ estado: 500, codigo: 'ERROR', mensaje: '' })).toBeUndefined();
+  it('fijarTodos reemplaza los errores con los de una validación', () => {
+    TestBed.runInInjectionContext(() => {
+      const form = new FormGroup({ telefono: new FormControl('') });
+      const e = new ErroresCampo([form]);
+      e.fijar('sitio', 'Viejo');
+      e.fijarTodos({ telefono: 'Inválido' });
+      expect(e.de('sitio')).toBeNull();
+      expect(e.de('telefono')).toBe('Inválido');
+    });
   });
 });
 

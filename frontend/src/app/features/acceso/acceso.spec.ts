@@ -49,6 +49,12 @@ describe('M-01 Acceso', () => {
     expect(botones(el)[0].textContent).toContain('Redirigiendo…');
   });
 
+  it('recuerda que el acceso se bloquea tras tres intentos fallidos', async () => {
+    const { f, el } = crear({});
+    await f.whenStable();
+    expect(el.textContent).toContain('tres intentos fallidos');
+  });
+
   it('muestra el error si el inicio falla', async () => {
     const { f, el } = crear({
       oauthInicio: () =>
@@ -127,6 +133,25 @@ describe('/auth/callback', () => {
     expect(nav).toHaveBeenCalledWith('/acceso', {
       replaceUrl: true,
       state: { error: 'Tu cuenta está dada de baja.' },
+    });
+  });
+
+  it('403 ACCESO_BLOQUEADO (tres intentos fallidos) → vuelve a M-01 con el mensaje de bloqueo', async () => {
+    const { nav } = crear(
+      { code: 'dev:falla', state: 's' },
+      {
+        callback: () =>
+          throwError(() => ({
+            estado: 403,
+            codigo: 'ACCESO_BLOQUEADO',
+            mensaje: 'Acceso bloqueado temporalmente.',
+          })),
+      },
+    );
+    await TestBed.createComponent(Callback).componentInstance.ngOnInit();
+    expect(nav).toHaveBeenCalledWith('/acceso', {
+      replaceUrl: true,
+      state: { error: 'Acceso bloqueado temporalmente.' },
     });
   });
 

@@ -1,6 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { DialogoConfirmacion } from '../../shared/dialogo-confirmacion';
+import { fechaHoraCorta } from '../../shared/formato';
 import { MigracionStore } from './migracion.store';
 
 interface Paso {
@@ -59,24 +60,30 @@ interface Paso {
       @if (store.error(); as e) {
         <div class="aviso error" role="alert"><span aria-hidden="true">⚠ </span>{{ e }}</div>
       }
-      @switch (store.resultado()) {
-        @case ('EJECUTADA') {
-          <div class="aviso exito" role="status">
-            Migración ejecutada: se escribieron {{ numero(proceso()?.validos) }} registros válidos
-            (clientes, suscripciones y pagos). Los clientes migrados vinculan su cuenta en su primer
-            ingreso.
-          </div>
-        }
-        @case ('REVERTIDA') {
-          <div class="aviso error" role="alert">
-            La migración quedó revertida: una escritura falló (por ejemplo, un correo o subdominio
-            que ya existe) y no se aplicó ningún cambio. Puedes ejecutar la simulación de nuevo.
-          </div>
-        }
-        @case ('CANCELADA') {
-          <div class="aviso advertencia" role="status">
-            Migración cancelada. No se escribió ningún dato.
-          </div>
+      @if (store.resultado(); as r) {
+        @switch (r.estado) {
+          @case ('EJECUTADA') {
+            <div class="aviso exito" role="status">
+              <p>
+                Migración ejecutada: se escribieron {{ numero(r.migrados) }} registros.
+                @if (r.reporte; as rep) {
+                  Clientes migrados: {{ numero(rep.clientesMigrados) }} · suscripciones:
+                  {{ numero(rep.suscripcionesMigradas) }} · pagos:
+                  {{ numero(rep.pagosMigrados) }} (fin: {{ fin(rep.fechaFin) }}).
+                }
+                Los clientes migrados vinculan su cuenta en su primer ingreso.
+              </p>
+            </div>
+          }
+          @case ('REVERTIDA') {
+            <div class="aviso error" role="alert">
+              La migración quedó revertida y no se aplicó ningún cambio. Causa: {{ r.causa }}
+              Revisa el log de errores y ejecuta la simulación de nuevo.
+            </div>
+          }
+          @case ('CANCELADA') {
+            <div class="aviso advertencia" role="status">{{ r.mensaje }}</div>
+          }
         }
       }
 
@@ -174,13 +181,14 @@ interface Paso {
       <app-dialogo-confirmacion
         titulo="Ejecutar la migración real"
         textoConfirmar="Ejecutar migración"
-        [ocupado]="store.ocupado() === 'confirmando'"
+        [ocupado]="store.ocupado() === 'ejecutando'"
         (confirmar)="confirmar()"
         (cancelar)="dialogo.set(null)"
       >
         <p>
-          Se escribirán {{ numero(proceso()?.validos) }} registros válidos en una sola transacción
-          (clientes, suscripciones y pagos). Si cualquier escritura falla, se revierte todo. Los
+          Se leerán de nuevo los registros legados y se escribirán los
+          {{ numero(proceso()?.validos) }} válidos en una sola transacción (clientes, suscripciones
+          y pagos). Si cualquier escritura falla, se revierte todo. Los
           {{ numero(proceso()?.invalidos) }} inválidos no se migran.
         </p>
       </app-dialogo-confirmacion>
@@ -196,8 +204,8 @@ interface Paso {
         (cancelar)="dialogo.set(null)"
       >
         <p>
-          La simulación se descarta y no se escribe ningún dato. Para migrar tendrás que simular de
-          nuevo.
+          El proceso queda cancelado y su log se conserva. No se escribe ningún dato. Para migrar
+          tendrás que simular de nuevo.
         </p>
       </app-dialogo-confirmacion>
     }
@@ -370,8 +378,12 @@ export class Migracion {
     return nivel === 'ERROR' ? 'error' : nivel === 'ADVERTENCIA' ? 'advertencia' : 'info';
   }
 
+  protected fin(iso: string): string {
+    return fechaHoraCorta(iso);
+  }
+
   protected async confirmar(): Promise<void> {
-    await this.store.confirmar();
+    await this.store.ejecutar();
     this.dialogo.set(null);
   }
 

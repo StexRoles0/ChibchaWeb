@@ -1,5 +1,5 @@
 import { PATRONES } from '../../../shared/formularios/pago';
-import { DatosClienteDTO, DetalleDTO } from '../dto';
+import { CambiosPerfil, DatosPago, DatosPerfil } from '../dto';
 import { PAQUETES_SIM, PLANES_SIM } from './catalogo.simulado';
 import {
   ClienteSim,
@@ -9,271 +9,281 @@ import {
   fallaForzada,
   guardarCliente,
 } from './estado';
-import { distribuidorActivoPorCodigo } from './gestion.estado';
-import { ErrorSim, ManejadorSim, validacion } from './tipos';
-import { fijarUsuarioSimulado } from './sesiones';
 import {
-  calcularMonto,
-  centavosADecimal,
-  decimalACentavos,
-  descuentoAPuntosBasicos,
-} from '../../../shared/monto';
+  detalleLineas,
+  exigirSesionCliente,
+  operacionEnContingencia,
+  operacionFallida,
+  operacionOk,
+  servicioNoDisponible,
+  validacionDe,
+} from './comun';
+import { fijarUsuarioSimulado } from './sesiones';
+import { ErrorSim, ManejadorSim } from './tipos';
 
-type Datos = Partial<DatosClienteDTO>;
+const txt = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
 
-const vacio = (v: unknown): boolean => typeof v !== 'string' || v.trim() === '';
-
-function exigir(
-  d: Datos,
-  campos: (keyof DatosClienteDTO)[],
-  nombres: Record<string, string>,
-): void {
-  for (const c of campos) {
-    if (vacio(d[c])) throw validacion(c, `${nombres[c] ?? c} es obligatorio.`);
+/** Dirección: cada falla se informa en el campo de la línea, como el backend. */
+function erroresDireccion(
+  d: Record<string, unknown>,
+  linea: string,
+  ciudad: string,
+  cp: string,
+  tipo: string,
+): string[] {
+  const e: string[] = [];
+  if (!txt(d[linea])) e.push(`${linea}: La dirección de ${tipo} es obligatoria.`);
+  if (!txt(d[ciudad])) e.push(`${ciudad}: La ciudad de ${tipo} es obligatoria.`);
+  if (!/^[A-Za-z0-9]{4,10}$/.test(txt(d[cp]))) {
+    e.push(`${cp}: El código postal es alfanumérico, de 4 a 10 caracteres.`);
   }
+  return e;
 }
 
-/** Como el backend, cualquier falla de la dirección se informa en el campo de la línea. */
-function validarDireccion(linea: string, ciudad: string, cp: string, d: Datos): void {
-  const val = (c: string) => String(d[c as keyof DatosClienteDTO] ?? '').trim();
-  const tipo = linea === 'lineaResidencia' ? 'residencia' : 'facturación';
-  if (!val(linea) || !val(ciudad) || !/^[A-Za-z0-9]{4,10}$/.test(val(cp))) {
-    throw validacion(linea, `La dirección de ${tipo} no es válida`);
-  }
+/** RN-14 (subdominio único) sobre el sitio del cliente. */
+export function sitioOcupado(sitio: string, propio?: string): boolean {
+  return (
+    ['www', 'admin', 'correo', 'ocupado'].includes(sitio) ||
+    Object.values(clientes()).some((c) => c.activo && c.sitio === sitio && c.sitio !== propio)
+  );
 }
 
-/** RN-16 aplicado al sitio + RN-14 (subdominio único). */
-function validarSitio(sitio: string | undefined, propio?: string): void {
-  const s = (sitio ?? '').trim().toLowerCase();
-  if (!s) throw validacion('sitio', 'El sitio es obligatorio.');
-  if (s.length > 63 || !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(s)) {
-    throw validacion('sitio', 'El nombre del sitio no es válido.');
-  }
-  if (fallaForzada() === 'contingencia' || s === 'contingencia') {
-    throw new ErrorSim(503, {
-      codigo: 'CONTINGENCIA',
-      mensaje: 'El sistema está en modo contingencia; tu operación quedó respaldada.',
-    });
-  }
-  const ocupado =
-    ['www', 'admin', 'correo', 'ocupado'].includes(s) ||
-    Object.values(clientes()).some((c) => c.activo && c.sitio === s && c.sitio !== propio);
-  if (ocupado) {
-    throw new ErrorSim(409, {
-      codigo: 'SUBDOMINIO_EN_USO',
-      campo: 'sitio',
-      mensaje: `El subdominio ${s}.${DOMINIO_BASE} ya está en uso.`,
-    });
-  }
-}
-
-export function validarPersonal(d: Datos, propio?: string): void {
-  exigir(d, ['nombre', 'telefono'], { nombre: 'El nombre', telefono: 'El teléfono' });
-  const digitos = String(d.telefono).replace(/\D/g, '').length;
-  if (digitos < 7 || digitos > 15) throw validacion('telefono', 'El teléfono no es válido.');
-  validarDireccion('lineaResidencia', 'ciudadResidencia', 'codigoPostalResidencia', d);
+/** `validarDatosPerfil` / parte del `validarRegistro`: lista `"campo: mensaje"`. */
+export function erroresPerfil(d: Partial<DatosPerfil>, propio?: string): string[] {
+  const e: string[] = [];
+  if (!txt(d.nombre)) e.push('nombre: El nombre es obligatorio.');
+  const digitos = txt(d.telefono).replace(/\D/g, '').length;
+  if (digitos < 7 || digitos > 15) e.push('telefono: El teléfono no es válido.');
+  e.push(
+    ...erroresDireccion(
+      d as Record<string, unknown>,
+      'lineaResidencia',
+      'ciudadResidencia',
+      'codigoPostalResidencia',
+      'residencia',
+    ),
+  );
   if (d.plataforma !== 'WINDOWS' && d.plataforma !== 'UNIX') {
-    throw validacion('plataforma', 'La plataforma debe ser Windows o Unix.');
+    e.push('plataforma: La plataforma debe ser Windows o Unix.');
   }
-  validarSitio(d.sitio, propio);
+  const sitio = txt(d.sitio).toLowerCase();
+  if (!sitio) e.push('sitio: El sitio es obligatorio.');
+  else if (sitio.length > 63 || !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(sitio)) {
+    e.push('sitio: El nombre del sitio no es válido.');
+  } else if (sitioOcupado(sitio, propio)) {
+    e.push(`sitio: El subdominio ${sitio}.${DOMINIO_BASE} ya está en uso.`);
+  }
+  return e;
 }
 
-export function validarPlan(d: Datos): void {
-  if (!PAQUETES_SIM.some((p) => p.id === d.idPaquete)) {
-    throw validacion('idPaquete', 'El paquete no existe.');
-  }
-  if (!PLANES_SIM.some((p) => p.id === d.idPlan)) throw validacion('idPlan', 'El plan no existe.');
+export function erroresPlan(d: { idPaquete?: unknown; idPlan?: unknown }): string[] {
+  const e: string[] = [];
+  if (!PAQUETES_SIM.some((p) => p.id === d.idPaquete)) e.push('idPaquete: El paquete no existe.');
+  if (!PLANES_SIM.some((p) => p.id === d.idPlan)) e.push('idPlan: El plan no existe.');
+  return e;
 }
 
 /** RN-10 y RN-11, con el validador simulado (D-06: rechaza tarjetas que terminan en 0002). */
-export function validarPago(d: Datos, hoy = new Date()): void {
-  validarDireccion('lineaFacturacion', 'ciudadFacturacion', 'codigoPostalFacturacion', d);
+export function erroresPago(d: Partial<DatosPago>, hoy = new Date()): string[] {
+  const e = erroresDireccion(
+    d as Record<string, unknown>,
+    'lineaFacturacion',
+    'ciudadFacturacion',
+    'codigoPostalFacturacion',
+    'facturación',
+  );
   const f = d.franquicia;
-  if (!f || !(f in PATRONES)) throw validacion('franquicia', 'La franquicia no es válida.');
-  exigir(d, ['numeroTarjeta', 'vencimiento', 'codigoSeguridad'], {
-    numeroTarjeta: 'El número de tarjeta',
-    vencimiento: 'El vencimiento',
-    codigoSeguridad: 'El código de seguridad',
-  });
-  const numero = String(d.numeroTarjeta);
-  if (!PATRONES[f].test(numero)) {
-    throw validacion('numeroTarjeta', `El número no corresponde a una tarjeta ${f} válida.`);
+  if (!f || !(f in PATRONES)) {
+    e.push('franquicia: La franquicia no es válida.');
+    return e;
   }
-  const m = /^(\d{4})-(\d{2})-01$/.exec(String(d.vencimiento));
-  if (!m) throw validacion('vencimiento', 'El vencimiento debe tener la forma AAAA-MM-01.');
-  const anio = Number(m[1]);
-  const mes = Number(m[2]);
-  if (anio < hoy.getFullYear() || (anio === hoy.getFullYear() && mes < hoy.getMonth() + 1)) {
-    throw validacion('vencimiento', 'La tarjeta está vencida.');
-  }
-  if (!/^\d{3,4}$/.test(String(d.codigoSeguridad))) {
-    throw validacion('codigoSeguridad', 'El código de seguridad debe tener 3 o 4 dígitos.');
-  }
-  if (numero.endsWith('0002')) {
-    throw validacion(
-      'numeroTarjeta',
-      'La tarjeta fue rechazada por el verificador. Revisa el número y la fecha de vencimiento.',
+  const numero = txt(d.numeroTarjeta);
+  if (!numero) e.push('numeroTarjeta: El número de tarjeta es obligatorio.');
+  else if (!PATRONES[f].test(numero)) {
+    e.push(`numeroTarjeta: El número no corresponde a una tarjeta ${f} válida.`);
+  } else if (numero.endsWith('0002')) {
+    e.push(
+      'numeroTarjeta: La tarjeta fue rechazada por el verificador. Revisa el número y la fecha de vencimiento.',
     );
   }
+  const m = /^(\d{4})-(\d{2})-01$/.exec(txt(d.vencimiento));
+  if (!m) e.push('vencimiento: El vencimiento debe tener la forma AAAA-MM-01.');
+  else {
+    const anio = Number(m[1]);
+    const mes = Number(m[2]);
+    if (anio < hoy.getFullYear() || (anio === hoy.getFullYear() && mes < hoy.getMonth() + 1)) {
+      e.push('vencimiento: La tarjeta está vencida.');
+    }
+  }
+  if (!/^\d{3,4}$/.test(txt(d.codigoSeguridad))) {
+    e.push('codigoSeguridad: El código de seguridad debe tener 3 o 4 dígitos.');
+  }
+  return e;
 }
 
-function hoyIso(): string {
+export function hoyIso(): string {
   const h = new Date();
   return `${h.getFullYear()}-${String(h.getMonth() + 1).padStart(2, '0')}-${String(h.getDate()).padStart(2, '0')}`;
 }
 
-/** `registrarse(datos)`: valida como el servicio y crea el cliente (RN-04: corte = hoy). */
-export function registrarSim(d: DatosClienteDTO, nombre: string, correo: string): ClienteSim {
-  if (fallaForzada() === 'contingencia') {
-    throw new ErrorSim(503, { codigo: 'CONTINGENCIA', mensaje: 'Contingencia activa.' });
-  }
-  validarPersonal({ ...d, nombre: d.nombre ?? nombre });
-  validarPlan(d);
-  validarPago(d);
-  let distribuidor = '';
-  if (d.codigoDistribuidor) {
-    const dist = distribuidorActivoPorCodigo(d.codigoDistribuidor);
-    if (!dist) {
-      throw validacion(
-        'codigoDistribuidor',
-        'El código de distribuidor no existe o no está activo.',
-      );
-    }
-    distribuidor = `${dist.nombre} (${dist.codigo})`;
-  }
-  const cliente: ClienteSim = {
-    idUsuario: 100 + Object.keys(clientes()).length,
-    nombre: (d.nombre ?? nombre).trim(),
-    correo,
-    activo: true,
-    telefono: d.telefono.trim(),
-    lineaResidencia: d.lineaResidencia.trim(),
-    ciudadResidencia: d.ciudadResidencia.trim(),
-    codigoPostalResidencia: d.codigoPostalResidencia.trim(),
-    lineaFacturacion: d.lineaFacturacion.trim(),
-    ciudadFacturacion: d.ciudadFacturacion.trim(),
-    codigoPostalFacturacion: d.codigoPostalFacturacion.trim(),
-    ultimos4: d.numeroTarjeta.slice(-4),
-    franquicia: d.franquicia,
-    vencimiento: d.vencimiento,
-    idSuscripcion: 100 + Object.keys(clientes()).length,
-    sitio: d.sitio.trim().toLowerCase(),
-    plataforma: d.plataforma,
-    idPaquete: d.idPaquete,
-    idPlan: d.idPlan,
-    fechaCorte: hoyIso(),
-    distribuidor,
-  };
-  guardarCliente(cliente);
-  return cliente;
-}
-
-function montoPeriodo(c: ClienteSim): string {
+/** Detalle de CLIENTE con las claves fijas de api.md. */
+export function detalleCliente(c: ClienteSim): string[] {
   const paquete = PAQUETES_SIM.find((p) => p.id === c.idPaquete);
   const plan = PLANES_SIM.find((p) => p.id === c.idPlan);
-  if (!paquete || !plan) return '0.00';
-  const [meses, descuento] = plan.subtitulo.split('|');
-  return centavosADecimal(
-    calcularMonto(
-      decimalACentavos(paquete.subtitulo),
-      Number(meses),
-      descuentoAPuntosBasicos(descuento),
-    ).totalCentavos,
-  );
-}
-
-/** `DetalleDTO` de CLIENTE con las claves fijas de api.md. */
-export function detalleDe(c: ClienteSim): DetalleDTO {
-  const paquete = PAQUETES_SIM.find((p) => p.id === c.idPaquete);
-  const plan = PLANES_SIM.find((p) => p.id === c.idPlan);
-  const campos: [string, string | number | boolean][] = [
+  return detalleLineas([
     ['nombre', c.nombre],
     ['correo', c.correo],
     ['telefono', c.telefono],
-    ['lineaResidencia', c.lineaResidencia],
-    ['ciudadResidencia', c.ciudadResidencia],
-    ['codigoPostalResidencia', c.codigoPostalResidencia],
-    ['lineaFacturacion', c.lineaFacturacion],
-    ['ciudadFacturacion', c.ciudadFacturacion],
-    ['codigoPostalFacturacion', c.codigoPostalFacturacion],
+    ['residencia', `${c.lineaResidencia}, ${c.ciudadResidencia}`],
+    ['facturacion', `${c.lineaFacturacion}, ${c.ciudadFacturacion}`],
     ['tarjeta', `${c.franquicia} •••• ${c.ultimos4}`],
-    ['franquicia', c.franquicia],
-    ['vencimiento', c.vencimiento],
-    ['idSuscripcion', c.idSuscripcion],
     ['sitio', `${c.sitio}.${DOMINIO_BASE}`],
     ['plataforma', c.plataforma],
-    ['idPaquete', c.idPaquete],
-    ['paquete', paquete?.titulo ?? ''],
-    ['idPlan', c.idPlan],
-    ['plan', plan?.titulo ?? ''],
-    ['montoPeriodo', montoPeriodo(c)],
+    ['paquete', paquete?.nombre ?? ''],
+    ['plan', plan?.nombre ?? ''],
+    ['estadoSuscripcion', c.estadoSuscripcion ?? (c.activo ? 'ACTIVA' : 'CANCELADA')],
     ['fechaCorte', c.fechaCorte],
     ['distribuidor', c.distribuidor],
     ['activo', c.activo],
-  ];
-  return { id: c.idUsuario, titulo: c.nombre, campos: campos.map(([k, v]) => `${k}: ${v}`) };
+  ]);
+}
+
+/** `consultarPerfil`: el número de tarjeta va enmascarado y el código de seguridad vacío. */
+export function perfilDe(c: ClienteSim): CambiosPerfil {
+  return {
+    datosPersonales: {
+      nombre: c.nombre,
+      correo: c.correo,
+      telefono: c.telefono,
+      lineaResidencia: c.lineaResidencia,
+      ciudadResidencia: c.ciudadResidencia,
+      codigoPostalResidencia: c.codigoPostalResidencia,
+      sitio: c.sitio,
+      plataforma: c.plataforma,
+    },
+    idPaquete: c.idPaquete,
+    idPlan: c.idPlan,
+    datosPago: {
+      lineaFacturacion: c.lineaFacturacion,
+      ciudadFacturacion: c.ciudadFacturacion,
+      codigoPostalFacturacion: c.codigoPostalFacturacion,
+      numeroTarjeta: `•••• ${c.ultimos4}`,
+      vencimiento: c.vencimiento,
+      codigoSeguridad: '',
+      franquicia: c.franquicia,
+    },
+  };
 }
 
 function exigirCliente(): ClienteSim {
+  exigirSesionCliente();
   const c = clienteActual();
   if (!c) throw new ErrorSim(401, { codigo: 'NO_AUTENTICADO', mensaje: 'No hay sesión' });
   return c;
 }
 
 export const clientesSimulado: ManejadorSim = (p) => {
-  if (p.ruta !== '/clientes/me') return undefined;
+  const clave = `${p.metodo} ${p.ruta}`;
+  if (!p.ruta.startsWith('/clientes/me')) return undefined;
   const c = exigirCliente();
 
-  if (p.metodo === 'GET') return { estado: 200, cuerpo: detalleDe(c) };
-
-  if (p.metodo === 'PATCH') {
-    const d = (p.cuerpo ?? {}) as Datos;
-    const categoria = p.query.get('categoria');
-    const nuevo = { ...c };
-    if (categoria === 'PERSONAL') {
-      validarPersonal(d, c.sitio);
-      Object.assign(nuevo, {
-        nombre: d.nombre!.trim(),
-        telefono: d.telefono!.trim(),
-        lineaResidencia: d.lineaResidencia!.trim(),
-        ciudadResidencia: d.ciudadResidencia!.trim(),
-        codigoPostalResidencia: d.codigoPostalResidencia!.trim(),
-        sitio: d.sitio!.trim().toLowerCase(),
-        plataforma: d.plataforma,
-      });
-    } else if (categoria === 'PAQUETE_PLAN') {
-      if (d.idSuscripcion !== c.idSuscripcion) {
-        throw new ErrorSim(404, { codigo: 'NO_ENCONTRADO', mensaje: 'La suscripción no existe.' });
-      }
-      validarPlan(d);
-      Object.assign(nuevo, { idPaquete: d.idPaquete, idPlan: d.idPlan });
-    } else if (categoria === 'PAGO') {
-      if (fallaForzada() === 'contingencia') {
-        throw new ErrorSim(503, { codigo: 'CONTINGENCIA', mensaje: 'Contingencia activa.' });
-      }
-      validarPago(d);
-      Object.assign(nuevo, {
-        lineaFacturacion: d.lineaFacturacion!.trim(),
-        ciudadFacturacion: d.ciudadFacturacion!.trim(),
-        codigoPostalFacturacion: d.codigoPostalFacturacion!.trim(),
-        ultimos4: d.numeroTarjeta!.slice(-4),
-        franquicia: d.franquicia,
-        vencimiento: d.vencimiento,
-      });
-    } else {
-      throw new ErrorSim(400, { codigo: 'SOLICITUD_INVALIDA', mensaje: 'Categoría desconocida.' });
-    }
-    guardarCliente(nuevo);
-    return { estado: 204 };
+  if (clave === 'GET /clientes/me') {
+    if (fallaForzada() === 'caida') throw servicioNoDisponible();
+    return { estado: 200, cuerpo: perfilDe(c) };
   }
 
-  if (p.metodo === 'DELETE') {
-    if (fallaForzada() === 'contingencia') {
-      throw new ErrorSim(503, { codigo: 'CONTINGENCIA', mensaje: 'Contingencia activa.' });
+  if (clave === 'POST /clientes/me/validacion-perfil') {
+    return {
+      estado: 200,
+      cuerpo: validacionDe(erroresPerfil((p.cuerpo ?? {}) as DatosPerfil, c.sitio)),
+    };
+  }
+
+  if (clave === 'POST /clientes/me/validacion-pago') {
+    return { estado: 200, cuerpo: validacionDe(erroresPago((p.cuerpo ?? {}) as DatosPago)) };
+  }
+
+  if (clave === 'POST /clientes/me/verificacion-correo') {
+    const escrito = txt((p.cuerpo as { correoIngresado?: unknown } | null)?.correoIngresado);
+    return {
+      estado: 200,
+      cuerpo: validacionDe(
+        escrito.toLowerCase() === c.correo.toLowerCase()
+          ? []
+          : ['correoIngresado: El correo no coincide con el registrado.'],
+      ),
+    };
+  }
+
+  if (clave === 'PATCH /clientes/me') {
+    const d = (p.cuerpo ?? {}) as CambiosPerfil;
+    const partes = [
+      d.datosPersonales !== undefined,
+      d.idPaquete !== undefined || d.idPlan !== undefined,
+      d.datosPago !== undefined,
+    ].filter(Boolean).length;
+    if (partes !== 1) {
+      return {
+        estado: 200,
+        cuerpo: operacionFallida('Se modifica una sola parte del perfil a la vez.'),
+      };
     }
-    guardarCliente({ ...c, activo: false });
+    const nuevo = { ...c };
+    if (d.datosPersonales) {
+      const e = erroresPerfil(d.datosPersonales, c.sitio);
+      if (e.length)
+        return { estado: 200, cuerpo: operacionFallida('Los datos personales no son válidos.') };
+      const x = d.datosPersonales;
+      Object.assign(nuevo, {
+        telefono: txt(x.telefono),
+        lineaResidencia: txt(x.lineaResidencia),
+        ciudadResidencia: txt(x.ciudadResidencia),
+        codigoPostalResidencia: txt(x.codigoPostalResidencia),
+        sitio: txt(x.sitio).toLowerCase(),
+        plataforma: x.plataforma,
+      });
+    } else if (d.datosPago) {
+      if (erroresPago(d.datosPago).length) {
+        return { estado: 200, cuerpo: operacionFallida('Los datos de pago no son válidos.') };
+      }
+      const x = d.datosPago;
+      Object.assign(nuevo, {
+        lineaFacturacion: txt(x.lineaFacturacion),
+        ciudadFacturacion: txt(x.ciudadFacturacion),
+        codigoPostalFacturacion: txt(x.codigoPostalFacturacion),
+        ultimos4: txt(x.numeroTarjeta).slice(-4),
+        franquicia: x.franquicia,
+        vencimiento: x.vencimiento,
+      });
+    } else {
+      if (erroresPlan(d).length) {
+        return { estado: 200, cuerpo: operacionFallida('El paquete o el plan elegido no existe.') };
+      }
+      Object.assign(nuevo, { idPaquete: d.idPaquete, idPlan: d.idPlan });
+    }
+    if (fallaForzada() === 'contingencia') {
+      return { estado: 202, cuerpo: operacionEnContingencia() };
+    }
+    guardarCliente(nuevo);
+    return {
+      estado: 200,
+      cuerpo: operacionOk(
+        d.idPaquete !== undefined
+          ? 'Listo: el nuevo paquete y plan se aplican desde tu próximo corte.'
+          : 'Cambios guardados.',
+      ),
+    };
+  }
+
+  if (clave === 'DELETE /clientes/me') {
+    if (fallaForzada() === 'contingencia')
+      return { estado: 202, cuerpo: operacionEnContingencia() };
+    guardarCliente({ ...c, activo: false, estadoSuscripcion: 'CANCELADA' });
     fijarUsuarioSimulado('anonimo');
-    return { estado: 204 };
+    return {
+      estado: 200,
+      cuerpo: operacionOk('Tu perfil quedó inactivo y tu suscripción se canceló.'),
+    };
   }
   return undefined;
 };

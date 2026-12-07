@@ -1,12 +1,15 @@
 """MapeadorUsuario: ida y vuelta de cada subtipo y cada método del repositorio."""
 
-from datetime import date
+from datetime import date, datetime
+from decimal import Decimal
 
 import pytest
 from django.db import connection
 
+from chibchaweb.dominio._comun import ZONA
 from chibchaweb.dominio.cuentas import Cliente, Distribuidor, Empleado, TarjetaCredito
 from chibchaweb.dominio.errores import DuplicadoError, NoEncontradoError
+from chibchaweb.dominio.facturacion import CategoriaPremium
 from chibchaweb.dominio.integraciones import IdentidadExterna
 
 
@@ -50,14 +53,16 @@ def test_numero_de_tarjeta_se_guarda_cifrado_y_sin_codigo(usuarios, cliente):
     assert not any("codigo" in col or "cvv" in col for col in columnas)
 
 
-def test_tarjeta_usa_el_algoritmo_activo_y_se_lee_con_el_de_la_fila(usuarios, nuevo_cliente, gestor):
-    gestor.cambiar_algoritmo("Camellia")
+def test_tarjeta_no_depende_del_algoritmo_activo_del_gestor(usuarios, nuevo_cliente, gestor):
+    """D-08: la tarjeta se cifra con AES y la clave de CLAVE_CIFRADO; cambiar el algoritmo del gestor no la afecta."""
+    from chibchaweb.dominio.respaldo import CifradoTwofish
+
+    assert gestor.cambiar_algoritmo(CifradoTwofish(bytes(range(32)))) is True
     c = nuevo_cliente(correo="cam@correo.co")
     usuarios.insertar(c)
-    gestor.cambiar_algoritmo("AES")
     with connection.cursor() as cur:
         cur.execute("SELECT algoritmo_cifrado FROM tarjeta_credito WHERE id=%s", [c.medio_pago.id])
-        assert cur.fetchone()[0] == "Camellia"
+        assert cur.fetchone()[0] == "AES"
     assert usuarios.buscar_por_id(c.id).medio_pago.numero == "4242424242424242"
 
 
@@ -71,6 +76,60 @@ def test_cliente_con_distribuidor_y_referidos(usuarios, nuevo_cliente, distribui
     raiz = usuarios.buscar_distribuidor_por_codigo("DIS-TEST01")
     assert isinstance(raiz, Distribuidor) and raiz.cantidad_referidos() == 1
     assert raiz.referidos[0].id == c.id and raiz.referidos[0].distribuidor is raiz
+
+
+def test_distribuidor_ida_y_vuelta_con_categoria_e_intentos(usuarios, distribuidor):
+    leido = usuarios.buscar_por_id(distribuidor.id)
+    assert leido.categoria.nombre() == "Básico" and leido.porcentaje_comision() == Decimal("0.10")
+    assert leido.intentos_liquidacion == 0 and leido.fecha_proxima_liquidacion == date(2026, 12, 1)
+    leido.registrar_intento_fallido()
+    leido.registrar_intento_fallido()
+    leido._categoria = CategoriaPremium()
+    leido._fecha_proxima_liquidacion = date(2027, 1, 1)
+    assert usuarios.actualizar(leido) is True
+    releido = usuarios.buscar_por_id(distribuidor.id)
+    assert releido.categoria.nombre() == "Premium" and releido.porcentaje_comision() == Decimal("0.15")
+    assert releido.intentos_liquidacion == 2 and releido.fecha_proxima_liquidacion == date(2027, 1, 1)
+    with connection.cursor() as c:
+        c.execute("SELECT categoria FROM distribuidor WHERE id=%s", [distribuidor.id])
+        assert c.fetchone()[0] == "PREMIUM"
+
+
+def test_el_distribuidor_del_alta_liquida_un_mes_despues(usuarios):
+    d = Distribuidor("Nuevo", "nuevo@dist.co", "601", "900111222", "DIS-NUEVO1")
+    usuarios.insertar(d)
+    assert usuarios.buscar_por_id(d.id).fecha_proxima_liquidacion == d.fecha_proxima_liquidacion
+    assert d.fecha_proxima_liquidacion > date.today()
+
+
+def test_buscar_distribuidores_por_liquidar_incluye_pendientes_de_dias_anteriores(usuarios, distribuidor):
+    assert [d.codigo for d in usuarios.buscar_distribuidores_por_liquidar(date(2026, 11, 30))] == []
+    assert [d.codigo for d in usuarios.buscar_distribuidores_por_liquidar(date(2026, 12, 1))] == ["DIS-TEST01"]
+    assert [d.codigo for d in usuarios.buscar_distribuidores_por_liquidar(date(2026, 12, 9))] == ["DIS-TEST01"]
+    assert "DIS-ANDES1" in {d.codigo for d in usuarios.buscar_distribuidores_por_liquidar(date(2999, 1, 1))}
+
+
+def test_distribuidores_por_liquidar_traen_referidos_suscripciones_y_pagos(
+    usuarios, suscripciones, distribuidor, nuevo_cliente, nueva_suscripcion
+):
+    from chibchaweb.dominio.facturacion import EstadoPago, Pago
+
+    c = nuevo_cliente(correo="pagador@correo.co")
+    c.asociar_distribuidor(distribuidor)
+    distribuidor.agregar_referido(c)
+    usuarios.insertar(c)
+    s = nueva_suscripcion(c)
+    suscripciones.insertar(s)
+    fecha = datetime(2026, 11, 20, 10, 0, tzinfo=ZONA)
+    s.agregar_pago(Pago(Decimal("54.00"), EstadoPago.EXITOSO, s, fecha=fecha, referencia_franquicia="R-1"))
+    suscripciones.actualizar(s)
+    [raiz] = usuarios.buscar_distribuidores_por_liquidar(date(2026, 12, 1))
+    [referido] = raiz.referidos
+    assert referido.distribuidor is raiz and len(referido.suscripciones) == 1
+    [pago] = referido.suscripciones[0].pagos
+    assert pago.monto == Decimal("54.00") and pago.esta_disponible_para_comision()
+    comision = raiz.liquidar(date(2026, 12, 1))  # el agregado cargado alcanza para liquidar (RN-26)
+    assert comision is not None and comision.calcular_monto() == Decimal("5.40")
 
 
 def test_empleado_y_distribuidor_ida_y_vuelta(usuarios, catalogo, distribuidor):
@@ -95,14 +154,14 @@ def test_actualizar_cliente_cambia_direcciones_tarjeta_y_cuenta(usuarios, client
         "5555555555554444", date(2031, 1, 1), catalogo.buscar_franquicia("MASTERCARD"), "999"
     )
     cliente.cuenta.registrar_acceso()
-    usuarios.actualizar(cliente)
+    assert usuarios.actualizar(cliente) is True
     assert cliente.residencia.id not in (None, id_residencia) and cliente.medio_pago.id not in (None, id_medio)
     leido = usuarios.buscar_por_id(cliente.id)
     assert leido.nombre == "Laura G." and leido.telefono == "3111111111"
     assert leido.residencia.ciudad == "Medellín" and leido.medio_pago.numero == "5555555555554444"
     assert leido.medio_pago.franquicia.nombre == "MASTERCARD"
     assert leido.cuenta.ultimo_acceso == cliente.cuenta.ultimo_acceso
-    assert not usuarios.existe(0) and usuarios.existe(cliente.id)
+    assert not usuarios._existe(0) and usuarios._existe(cliente.id)
     with connection.cursor() as c:  # lo reemplazado no queda guardado
         c.execute("SELECT count(*) FROM direccion WHERE id=%s", [id_residencia])
         assert c.fetchone()[0] == 0
@@ -112,7 +171,7 @@ def test_actualizar_cliente_cambia_direcciones_tarjeta_y_cuenta(usuarios, client
 
 def test_actualizar_vincula_cuenta_de_empleado(usuarios, empleado_soporte):
     empleado_soporte.vincular_cuenta(IdentidadExterna("dev|soporte@chibchaweb.co", "S", "soporte@chibchaweb.co", True))
-    usuarios.actualizar(empleado_soporte)
+    assert usuarios.actualizar(empleado_soporte) is True
     leido = usuarios.buscar_por_id(empleado_soporte.id)
     assert leido.cuenta.identificador_externo == "dev|soporte@chibchaweb.co"
 
@@ -126,13 +185,19 @@ def test_buscar_por_identificador_correo_y_distribuidor(usuarios, cliente, distr
     assert usuarios.buscar_distribuidor_por_codigo("DIS-NOEXIS") is None
 
 
-def test_inactivar_es_baja_logica_y_oculta_al_distribuidor(usuarios, cliente, distribuidor):
-    usuarios.inactivar(cliente.id)
+def test_baja_logica_se_guarda_con_actualizar_y_oculta_al_distribuidor(usuarios, cliente, distribuidor):
+    assert not hasattr(usuarios, "inactivar")  # el modelo no la tiene: se guarda con actualizar
+    cliente.inactivar()
+    assert usuarios.actualizar(cliente) is True
     assert usuarios.buscar_por_id(cliente.id).activo is False
-    usuarios.inactivar(distribuidor.id)
+    distribuidor.inactivar()
+    assert usuarios.actualizar(distribuidor) is True
     assert usuarios.buscar_distribuidor_por_codigo("DIS-TEST01") is None
-    with pytest.raises(NoEncontradoError):
-        usuarios.inactivar(999999)
+
+
+def test_actualizar_devuelve_false_si_no_existe(usuarios, nuevo_cliente):
+    fantasma = Distribuidor("Fantasma", "f@x.co", "1", "1", "DIS-FANTA1", id=999999)
+    assert usuarios.actualizar(fantasma) is False
 
 
 def test_busquedas_por_filtro_y_por_tipo(usuarios, cliente, distribuidor):

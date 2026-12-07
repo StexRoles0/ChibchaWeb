@@ -49,8 +49,8 @@ describe('monto (RN-01, aritmética en centavos)', () => {
   });
 
   it('arma la vista previa desde el catálogo del contrato', () => {
-    const paquete = aPaquete({ id: 3, titulo: 'Chibcha-Platino', subtitulo: '20.00', estado: '' });
-    const plan = aPlan({ id: 4, titulo: 'Anual', subtitulo: '12|0.15', estado: '' });
+    const paquete = aPaquete(['3', 'Chibcha-Platino', '20.00', 'Alto tráfico']);
+    const plan = aPlan(['4', 'Anual', '12', '0.15']);
     expect(aMontoTexto(paquete, plan)).toEqual({
       paquete: 'Chibcha-Platino',
       plan: 'anual',

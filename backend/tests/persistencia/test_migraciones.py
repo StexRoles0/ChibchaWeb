@@ -14,7 +14,7 @@ def administrador(usuarios):
 
 @pytest.fixture
 def proceso(migraciones, administrador):
-    p = ProcesoMigracion(administrador, list(migraciones._creadores))
+    p = ProcesoMigracion(administrador, migraciones._creador)
     migraciones.insertar(p)
     return p
 
@@ -30,7 +30,7 @@ def test_ida_y_vuelta_y_transiciones(migraciones, proceso, administrador):
         None,
         (),
     )
-    assert len(leido.creadores) == 3
+    assert leido.creador is migraciones._creador
 
     fuente = FuenteLegadaFalsa(
         [
@@ -40,7 +40,7 @@ def test_ida_y_vuelta_y_transiciones(migraciones, proceso, administrador):
         ]
     )
     proceso.simular(fuente)
-    migraciones.actualizar(proceso)
+    assert migraciones.actualizar(proceso) is True
     migraciones.actualizar(proceso)  # no duplica el log
     proceso.aprobar()
     migraciones.actualizar(proceso)
@@ -64,6 +64,17 @@ def test_filtro_y_no_encontrado(migraciones, proceso):
     assert [p.id for p in migraciones.buscar_por_filtro("creada")] == [proceso.id]
     assert [p.id for p in migraciones.buscar_por_filtro("administra")] == [proceso.id]
     assert migraciones.buscar_por_filtro("ejecutada") == []
-    assert migraciones.existe(proceso.id) and not migraciones.existe(999999)
+    assert migraciones._existe(proceso.id) and not migraciones._existe(999999)
     with pytest.raises(NoEncontradoError):
         migraciones.buscar_por_id(999999)
+
+
+def test_actualizar_devuelve_false_si_no_existe(migraciones, administrador):
+    fantasma = ProcesoMigracion(administrador, migraciones._creador, id=999999)
+    assert migraciones.actualizar(fantasma) is False
+
+
+def test_la_migracion_no_respalda_en_contingencia(migraciones, proceso, gestor, ruta_respaldo):
+    """Es una operación reversible: la falla de la BD revierte (UnidadDeTrabajo), no se respalda."""
+    assert migraciones._respaldar("actualizar", proceso) is False
+    assert not ruta_respaldo.exists()

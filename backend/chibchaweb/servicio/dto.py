@@ -1,116 +1,81 @@
-"""Objetos de transferencia y enumeraciones de la capa de servicio (DC-SRV-01).
+"""Los 21 objetos de transferencia de la capa de servicio (DC-SRV-01).
 
-Son ``@dataclass(frozen=True)`` con los campos del modelo en ``snake_case``. La capa web los convierte a
-``camelCase`` con el renderer. Las colecciones ``[0..*]`` son tuplas (solo lectura).
+Son ``@dataclass(frozen=True)`` con los atributos del modelo en ``snake_case``; la capa web los convierte a
+``camelCase``. Las colecciones ``[0..*]`` son tuplas. Los campos con rango ``[0..1]`` admiten ``None``.
 """
 
 from __future__ import annotations
 
-import enum
-from dataclasses import dataclass
-from datetime import date
-
-from chibchaweb.dominio.soporte import CategoriaTicket  # reexportada: la web no importa el dominio
-
-__all__ = [
-    "CategoriaPerfil",
-    "CategoriaTicket",
-    "DatosClienteDTO",
-    "DetalleDTO",
-    "DistribuidorDTO",
-    "EmpleadoDTO",
-    "ResultadoAccesoDTO",
-    "ResultadoMigracionDTO",
-    "ResumenDTO",
-    "TipoEntidad",
-]
-
-
-class CategoriaPerfil(enum.Enum):
-    """Bloque de datos que se modifica en una operación de modificación de perfil."""
-
-    PERSONAL = "PERSONAL"
-    PAQUETE_PLAN = "PAQUETE_PLAN"
-    PAGO = "PAGO"
-
-
-class TipoEntidad(enum.Enum):
-    """Tipo de entidad que reciben las consultas parametrizadas."""
-
-    CLIENTE = "CLIENTE"
-    EMPLEADO = "EMPLEADO"
-    DISTRIBUIDOR = "DISTRIBUIDOR"
-    TICKET = "TICKET"
+from dataclasses import dataclass, field
+from datetime import date, datetime
+from decimal import Decimal
 
 
 @dataclass(frozen=True)
-class ResultadoAccesoDTO:
-    """Resultado de un inicio de sesión: identifica al usuario o trae los datos para prellenar el registro.
-
-    ``identificador_externo`` solo viene con ``registrado = False`` (P-07): la vista lo guarda en la sesión y no
-    lo serializa.
-    """
-
-    registrado: bool
+class DatosCuenta:
+    identificador_externo: str
     nombre: str
     correo: str
-    tipo_usuario: str
-    id_usuario: int | None = None
-    rol: str | None = None
-    operaciones: tuple[str, ...] = ()
-    identificador_externo: str | None = None
 
 
 @dataclass(frozen=True)
-class DatosClienteDTO:
-    """Datos del formulario de registro y de modificación de perfil del cliente.
+class DatosPerfil:
+    nombre: str
+    correo: str
+    telefono: str
+    linea_residencia: str
+    ciudad_residencia: str
+    codigo_postal_residencia: str
+    sitio: str
+    plataforma: str
 
-    En el registro llegan todos los campos de las tres secciones; en la modificación (PATCH) solo los del
-    bloque de la ``CategoriaPerfil``, por eso todos admiten ``None`` (el modelo los lista como obligatorios;
-    ver pendientes-modelo.md, P-20). ``identificador_externo``, ``nombre`` y ``correo`` son de P-07.
-    """
 
-    telefono: str | None = None
-    linea_residencia: str | None = None
-    ciudad_residencia: str | None = None
-    codigo_postal_residencia: str | None = None
-    sitio: str | None = None
-    plataforma: str | None = None
-    id_paquete: int | None = None
-    id_plan: int | None = None
-    linea_facturacion: str | None = None
-    ciudad_facturacion: str | None = None
-    codigo_postal_facturacion: str | None = None
-    numero_tarjeta: str | None = None
-    vencimiento: date | None = None
-    codigo_seguridad: str | None = None
-    franquicia: str | None = None
-    codigo_distribuidor: str | None = None
-    id_suscripcion: int | None = None
-    identificador_externo: str | None = None
-    nombre: str | None = None
-    correo: str | None = None
+@dataclass(frozen=True)
+class DatosPago:
+    linea_facturacion: str
+    ciudad_facturacion: str
+    codigo_postal_facturacion: str
+    numero_tarjeta: str
+    vencimiento: date | None
+    codigo_seguridad: str
+    franquicia: str
 
     def __repr__(self) -> str:
-        """Sin número de tarjeta ni código de seguridad (RN-12): nunca deben llegar a un log."""
-        return f"DatosClienteDTO(correo={self.correo!r}, sitio={self.sitio!r})"
+        """Sin número de tarjeta ni código de seguridad: nunca deben llegar a un log (RN-10)."""
+        return f"DatosPago(franquicia={self.franquicia!r})"
 
 
 @dataclass(frozen=True)
-class EmpleadoDTO:
-    """Datos del formulario de alta y edición de empleados."""
+class DatosRegistro:
+    """``id_paquete``, ``id_plan`` y ``pago`` llegan en los pasos M-03 y M-04; M-02 valida solo ``perfil`` (D-23)."""
 
+    cuenta: DatosCuenta
+    perfil: DatosPerfil | None = None
+    id_paquete: int | None = None
+    id_plan: int | None = None
+    pago: DatosPago | None = None
+    codigo_distribuidor: str | None = None
+
+
+@dataclass(frozen=True)
+class CambiosPerfil:
+    datos_personales: DatosPerfil | None = None
+    id_paquete: int | None = None
+    id_plan: int | None = None
+    datos_pago: DatosPago | None = None
+
+
+@dataclass(frozen=True)
+class DatosEmpleado:
     nombre: str
     documento: str
     correo: str
     telefono: str
-    id_rol: int
+    id_cargo: int
 
 
 @dataclass(frozen=True)
-class DistribuidorDTO:
-    """Datos del formulario de alta y edición de distribuidores."""
-
+class DatosDistribuidor:
     nombre: str
     documento: str
     correo: str
@@ -118,29 +83,106 @@ class DistribuidorDTO:
 
 
 @dataclass(frozen=True)
-class ResumenDTO:
-    """Vista resumida de un registro en un listado."""
-
-    id: int
-    titulo: str
-    subtitulo: str
-    estado: str
+class DatosSolicitudDominio:
+    id_cliente: int
+    nombre: str
+    extension: str
 
 
 @dataclass(frozen=True)
-class DetalleDTO:
-    """Vista ampliada de un registro; cada campo es ``"clave: valor"``."""
-
-    id: int
-    titulo: str
-    campos: tuple[str, ...] = ()
+class DatosTicket:
+    id_usuario: int
+    categoria: str
+    descripcion: str
 
 
 @dataclass(frozen=True)
-class ResultadoMigracionDTO:
-    """Resultado de la simulación de la migración; cada entrada es ``"NIVEL|tipo|idLegado|mensaje"``."""
+class ResultadoConsultaUsuario:
+    registrado: bool
+    datos_autenticados: DatosCuenta
+    id_usuario: int | None = None
+    tipo_usuario: str | None = None
+    rol: str | None = None
+    operaciones: tuple[str, ...] = ()
 
+
+@dataclass(frozen=True)
+class ResultadoValidacion:
+    valido: bool
+    errores: tuple[str, ...] = ()  # cada uno "campo: mensaje"
+
+
+@dataclass(frozen=True)
+class ResultadoVerificacionCodigo:
+    valido: bool
+    id_distribuidor: int | None = None
+    nombre_distribuidor: str | None = None
+
+
+@dataclass(frozen=True)
+class ResultadoOperacion:
+    exito: bool
+    mensaje: str
+    id_generado: int | None = None
+    en_contingencia: bool = False
+
+
+@dataclass(frozen=True)
+class ResultadoConsulta:
+    exito: bool
+    mensaje: str | None = None
+    registros: tuple[str, ...] = ()
+    detalle_registro: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ResultadoEnvio:
+    solicitud: DatosSolicitudDominio
+    exito: bool
+    xml_generado: str
+    causa: str | None = None
+
+
+@dataclass(frozen=True)
+class LiquidacionComision:
+    id_comision: int
+    id_distribuidor: int
+    monto_comision: Decimal
+
+
+@dataclass(frozen=True)
+class ResultadoEmision:
+    exito: bool
+    numero_cheque: str | None = None
+    en_contingencia: bool = False
+
+
+@dataclass(frozen=True)
+class ResultadoSimulacion:
     id_proceso: int
-    validos: int
-    invalidos: int
-    entradas: tuple[str, ...] = ()
+    exito: bool
+    registros_leidos: int
+
+
+@dataclass(frozen=True)
+class LogSimulacion:
+    registros_validos: int
+    registros_invalidos: int
+    entradas: tuple[str, ...] = field(default=())  # "NIVEL|tipo|idLegado|mensaje"
+
+
+@dataclass(frozen=True)
+class ResultadoMigracion:
+    exito: bool
+    estado: str
+    registros_migrados: int
+    causa: str | None = None
+
+
+@dataclass(frozen=True)
+class ReporteMigracion:
+    id_proceso: int
+    clientes_migrados: int
+    suscripciones_migradas: int
+    pagos_migrados: int
+    fecha_fin: datetime

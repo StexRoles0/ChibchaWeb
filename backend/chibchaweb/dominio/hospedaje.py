@@ -2,14 +2,21 @@
 
 from __future__ import annotations
 
-import calendar
 import enum
 import re
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from chibchaweb.dominio._comun import a_decimal, misma_entidad, propiedad_id, redondear, texto_obligatorio
+from chibchaweb.dominio._comun import (
+    a_decimal,
+    hoy,
+    misma_entidad,
+    propiedad_id,
+    redondear,
+    sumar_meses,
+    texto_obligatorio,
+)
 from chibchaweb.dominio.errores import EstadoInvalidoError, ReglaNegocioError, ValidacionError
 from chibchaweb.dominio.facturacion import EstadoPago, Pago
 
@@ -21,14 +28,8 @@ _ETIQUETA = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _PATRON_NOMBRE_HOST = re.compile(rf"^{_ETIQUETA}(?:\.{_ETIQUETA})+$")
 
 
-def _sumar_meses(fecha: date, meses: int, dia_ancla: int | None = None) -> date:
-    """Suma meses a una fecha anclada a ``dia_ancla`` (por omisión, el día de ``fecha``).
-
-    Si el día no existe en el mes destino usa el último día, sin arrastrar el ajuste al mes siguiente.
-    """
-    total = fecha.month - 1 + meses
-    anio, mes = fecha.year + total // 12, total % 12 + 1
-    return date(anio, mes, min(dia_ancla or fecha.day, calendar.monthrange(anio, mes)[1]))
+_REINTENTOS = 3  # RN-18: tres reintentos; el cuarto fallo suspende
+_DIAS_ENTRE_INTENTOS = 3
 
 
 class Plataforma(enum.Enum):
@@ -36,6 +37,15 @@ class Plataforma(enum.Enum):
 
     WINDOWS = "WINDOWS"
     UNIX = "UNIX"
+
+
+class EstadoSuscripcion(enum.Enum):
+    """Estados de una suscripción según la política de cobro (RN-20)."""
+
+    ACTIVA = "ACTIVA"
+    EN_MORA = "EN_MORA"
+    SUSPENDIDA = "SUSPENDIDA"
+    CANCELADA = "CANCELADA"
 
 
 class PlanPago:
@@ -107,19 +117,14 @@ class PaqueteHosting:
 
 
 class SitioWeb:
-    """Sitio hospedado: subdominio asignado, dominio propio opcional y plataforma."""
+    """Sitio hospedado: subdominio asignado al registrarse y plataforma (RN-12)."""
 
     id = propiedad_id()
 
-    def __init__(
-        self, subdominio: str, plataforma: Plataforma, id: int | None = None, dominio_propio: str | None = None
-    ):
+    def __init__(self, subdominio: str, plataforma: Plataforma, id: int | None = None):
         self._id = id
         self._subdominio = self._validar_subdominio(subdominio)
         self._plataforma = self._validar_plataforma(plataforma)
-        self._dominio_propio = None
-        if dominio_propio:
-            self.asignar_dominio_propio(dominio_propio)
 
     @staticmethod
     def _validar_subdominio(subdominio: str) -> str:
@@ -138,13 +143,10 @@ class SitioWeb:
     def subdominio(self) -> str:
         return self._subdominio
 
+    # El modelo no tiene operaciones de edición del sitio y CU-CLI-03 lo edita (ver el informe de la fase A).
     @subdominio.setter
     def subdominio(self, valor: str) -> None:
         self._subdominio = self._validar_subdominio(valor)
-
-    @property
-    def dominio_propio(self) -> str | None:
-        return self._dominio_propio
 
     @property
     def plataforma(self) -> Plataforma:
@@ -154,23 +156,12 @@ class SitioWeb:
     def plataforma(self, valor: Plataforma) -> None:
         self._plataforma = self._validar_plataforma(valor)
 
-    def asignar_dominio_propio(self, dominio: str) -> None:
-        valor = (dominio or "").strip().lower()
-        if not _PATRON_NOMBRE_HOST.match(valor):
-            raise ValidacionError("dominio", "El dominio propio no es válido")
-        if self._dominio_propio is not None and self._dominio_propio != valor:
-            raise ReglaNegocioError("El sitio ya tiene un dominio propio")
-        self._dominio_propio = valor
-
-    def tiene_dominio_propio(self) -> bool:
-        return self._dominio_propio is not None
-
     def __repr__(self) -> str:
         return f"SitioWeb(id={self._id!r}, subdominio={self._subdominio!r})"
 
 
 class Suscripcion:
-    """Contrato de hospedaje: une sitio, paquete y plan, y lleva el ciclo de cobro."""
+    """Contrato de hospedaje: une sitio, paquete y plan, y lleva el ciclo de cobro con su política de reintentos."""
 
     id = propiedad_id()
 
@@ -183,25 +174,35 @@ class Suscripcion:
         fecha_inicio: date,
         id: int | None = None,
         fecha_corte: date | None = None,
-        activa: bool = True,
         pagos: list[Pago] | None = None,
+        estado: EstadoSuscripcion = EstadoSuscripcion.ACTIVA,
+        intentos_fallidos: int = 0,
+        fecha_proximo_intento: date | None = None,
     ):
         for campo, valor in (("titular", titular), ("sitio", sitio), ("paquete", paquete), ("plan", plan)):
             if valor is None:
                 raise ValidacionError(campo, f"El campo {campo} es obligatorio")
         if not isinstance(fecha_inicio, date):
             raise ValidacionError("fechaInicio", "La fecha de inicio es obligatoria")
+        if not isinstance(estado, EstadoSuscripcion):
+            raise ValidacionError("estado", "Estado de suscripción inválido")
+        if not isinstance(intentos_fallidos, int) or not 0 <= intentos_fallidos <= _REINTENTOS + 1:
+            raise ValidacionError("intentosFallidos", "Los intentos fallidos van de 0 a 4")
+        if estado is EstadoSuscripcion.EN_MORA and fecha_proximo_intento is None:
+            raise ValidacionError("fechaProximoIntento", "Una suscripción en mora necesita la fecha del reintento")
         self._id = id
         self._titular = titular
         self._sitio = sitio
         self._paquete = paquete
         self._plan = plan
         self._fecha_inicio = fecha_inicio
-        self._fecha_corte = fecha_corte or fecha_inicio  # RN-04
+        self._fecha_corte = fecha_corte or fecha_inicio  # RN-19
         if self._fecha_corte < self._fecha_inicio:
             raise ValidacionError("fechaCorte", "La fecha de corte no puede ser anterior al inicio")
-        self._activa = bool(activa)
         self._pagos: list[Pago] = list(pagos or [])
+        self._estado = estado
+        self._intentos_fallidos = intentos_fallidos
+        self._fecha_proximo_intento = fecha_proximo_intento
 
     @property
     def fecha_inicio(self) -> date:
@@ -210,10 +211,6 @@ class Suscripcion:
     @property
     def fecha_corte(self) -> date:
         return self._fecha_corte
-
-    @property
-    def activa(self) -> bool:
-        return self._activa
 
     @property
     def titular(self) -> Cliente:
@@ -235,28 +232,46 @@ class Suscripcion:
     def pagos(self) -> tuple[Pago, ...]:
         return tuple(self._pagos)
 
+    @property
+    def estado(self) -> EstadoSuscripcion:
+        return self._estado
+
+    @property
+    def intentos_fallidos(self) -> int:
+        return self._intentos_fallidos
+
+    @property
+    def fecha_proximo_intento(self) -> date | None:
+        return self._fecha_proximo_intento
+
     def monto_del_periodo(self) -> Decimal:
         return self._paquete.calcular_monto(self._plan)
 
-    def esta_vencida(self, fecha: date) -> bool:
-        """RN-02: vencida si fechaCorte ≤ fecha."""
-        return self._fecha_corte <= fecha
+    def requiere_cobro(self, fecha: date) -> bool:
+        """RN-17: ACTIVA con corte cumplido, o EN_MORA con el reintento programado para la fecha."""
+        if self._estado is EstadoSuscripcion.ACTIVA:
+            return self._fecha_corte <= fecha
+        if self._estado is EstadoSuscripcion.EN_MORA:
+            return self._fecha_proximo_intento is not None and self._fecha_proximo_intento <= fecha
+        return False
 
     def avanzar_corte(self) -> None:
-        """RN-03: suma plan.meses a la fecha de corte."""
-        self._fecha_corte = _sumar_meses(self._fecha_corte, self._plan.meses, self._fecha_inicio.day)
+        """Suma ``plan.meses`` a la fecha de corte tras un cobro exitoso (RN-18)."""
+        self._fecha_corte = sumar_meses(self._fecha_corte, self._plan.meses, self._fecha_inicio.day)
 
-    def cambiar_paquete(self, nuevo: PaqueteHosting) -> None:
-        self._exigir_activa()
-        if nuevo is None:
-            raise ValidacionError("paquete", "El paquete es obligatorio")
+    def cambiar_paquete(self, nuevo: PaqueteHosting) -> bool:
+        """``False`` si está suspendida o cancelada, o si es el mismo paquete (aplica desde el próximo corte, RN-14)."""
+        if not self._admite_cambios() or nuevo is None or _mismo(nuevo, self._paquete):
+            return False
         self._paquete = nuevo
+        return True
 
-    def cambiar_plan(self, nuevo: PlanPago) -> None:
-        self._exigir_activa()
-        if nuevo is None:
-            raise ValidacionError("plan", "El plan es obligatorio")
+    def cambiar_plan(self, nuevo: PlanPago) -> bool:
+        """``False`` en los mismos casos que ``cambiar_paquete``."""
+        if not self._admite_cambios() or nuevo is None or _mismo(nuevo, self._plan):
+            return False
         self._plan = nuevo
+        return True
 
     def agregar_pago(self, pago: Pago) -> None:
         if pago.suscripcion is not self and not misma_entidad(pago.suscripcion, self):
@@ -264,12 +279,30 @@ class Suscripcion:
         if not any(p is pago or misma_entidad(p, pago) for p in self._pagos):
             self._pagos.append(pago)
 
-    def suspender(self) -> None:
-        self._activa = False
+    def suspender(self) -> bool:
+        """Pasa a SUSPENDIDA al agotar los reintentos; ``False`` si ya estaba suspendida o cancelada (RN-20)."""
+        if self._estado in (EstadoSuscripcion.SUSPENDIDA, EstadoSuscripcion.CANCELADA):
+            return False
+        self._estado = EstadoSuscripcion.SUSPENDIDA
+        self._fecha_proximo_intento = None
+        return True
+
+    def cancelar(self) -> bool:
+        """Pasa a CANCELADA por baja voluntaria; ``False`` si ya estaba cancelada (RN-20)."""
+        if self._estado is EstadoSuscripcion.CANCELADA:
+            return False
+        self._estado = EstadoSuscripcion.CANCELADA
+        self._fecha_proximo_intento = None
+        return True
 
     def cobrar(self, pasarela: PasarelaPago) -> Pago:
-        """RN-03: cobra el periodo; EXITOSO avanza el corte, FALLIDO no lo mueve ni detiene el lote."""
-        self._exigir_activa()
+        """RN-18: cobra el periodo y crea el Pago.
+
+        Éxito: reinicia los intentos, vuelve a ACTIVA y avanza el corte. Fallo: suma un intento, queda EN_MORA y
+        programa el siguiente a tres días; el cuarto fallo suspende (el aviso al cliente lo hace el servicio).
+        """
+        if self._estado not in (EstadoSuscripcion.ACTIVA, EstadoSuscripcion.EN_MORA):
+            raise EstadoInvalidoError("Solo se cobra una suscripción activa o en mora")
         monto = self.monto_del_periodo()
         medio = self._titular.medio_pago
         referencia = ""
@@ -280,16 +313,29 @@ class Suscripcion:
                 referencia = ""
         if referencia:
             pago = Pago(monto, EstadoPago.EXITOSO, self, referencia_franquicia=referencia)
-        else:
-            pago = Pago(monto, EstadoPago.FALLIDO, self)
-        self.agregar_pago(pago)
-        if pago.es_exitoso():
+            self.agregar_pago(pago)
+            self._intentos_fallidos = 0
+            self._fecha_proximo_intento = None
+            self._estado = EstadoSuscripcion.ACTIVA
             self.avanzar_corte()
+            return pago
+        pago = Pago(monto, EstadoPago.FALLIDO, self)
+        self.agregar_pago(pago)
+        self._intentos_fallidos += 1
+        if self._intentos_fallidos > _REINTENTOS:
+            self.suspender()
+        else:
+            self._estado = EstadoSuscripcion.EN_MORA
+            self._fecha_proximo_intento = hoy() + timedelta(days=_DIAS_ENTRE_INTENTOS)
         return pago
 
-    def _exigir_activa(self) -> None:
-        if not self._activa:
-            raise EstadoInvalidoError("La suscripción no está activa")
+    def _admite_cambios(self) -> bool:
+        return self._estado not in (EstadoSuscripcion.SUSPENDIDA, EstadoSuscripcion.CANCELADA)
 
     def __repr__(self) -> str:
-        return f"Suscripcion(id={self._id!r}, corte={self._fecha_corte.isoformat()}, activa={self._activa})"
+        return f"Suscripcion(id={self._id!r}, corte={self._fecha_corte.isoformat()}, estado={self._estado.value})"
+
+
+def _mismo(a: PaqueteHosting | PlanPago, b: PaqueteHosting | PlanPago) -> bool:
+    """Mismo elemento del catálogo: el mismo objeto, el mismo id o (sin ids) el mismo nombre."""
+    return a is b or misma_entidad(a, b) or (a.id is None and b.id is None and a.nombre == b.nombre)

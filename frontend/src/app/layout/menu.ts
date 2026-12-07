@@ -28,7 +28,6 @@ export function menuPara(tipoUsuario: string, rol: string | undefined): ItemMenu
           ruta: '/gestion/distribuidores',
           operacion: 'GESTIONAR_DISTRIBUIDORES',
         },
-        { etiqueta: 'Clientes', ruta: '/gestion/clientes', operacion: 'CONSULTAR_REGISTROS' },
         REPORTAR,
       ];
     case 'Soporte':
@@ -39,6 +38,7 @@ export function menuPara(tipoUsuario: string, rol: string | undefined): ItemMenu
     case 'Administrador':
       return [
         { etiqueta: 'Inicio', ruta: '/admin', exacto: true, operacion: 'MIGRAR_DATOS' },
+        { etiqueta: 'Consultas', ruta: '/admin/consultas', operacion: 'CONSULTAR_REGISTROS' },
         { etiqueta: 'Migración', ruta: '/admin/migracion', operacion: 'MIGRAR_DATOS' },
         {
           etiqueta: 'Contingencia',

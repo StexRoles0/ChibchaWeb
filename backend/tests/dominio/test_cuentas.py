@@ -1,6 +1,7 @@
-"""Cuentas y perfiles: RN-05 a RN-13 y RN-15."""
+"""Cuentas y perfiles: RN-03, RN-06 a RN-11, RN-13, RN-15 y RN-24 a RN-27 (Distribuidor)."""
 
 from datetime import date, datetime
+from decimal import Decimal
 
 import pytest
 from freezegun import freeze_time
@@ -16,8 +17,9 @@ from chibchaweb.dominio.cuentas import (
     TarjetaCredito,
     Usuario,
 )
-from chibchaweb.dominio.errores import EstadoInvalidoError, NoEncontradoError, ReglaNegocioError, ValidacionError
-from chibchaweb.dominio.facturacion import CategoriaBasica, CategoriaPremium
+from chibchaweb.dominio.errores import ReglaNegocioError, ValidacionError
+from chibchaweb.dominio.facturacion import CategoriaBasica, CategoriaPremium, Comision
+from chibchaweb.dominio.hospedaje import EstadoSuscripcion
 from chibchaweb.dominio.integraciones import IdentidadExterna
 from tests.dominio.conftest import VISA_OK, VISA_RECHAZADA_VALIDADOR
 from tests.falsos import ValidadorMedioPagoFalso
@@ -94,36 +96,36 @@ def test_rn05_empleado_si_puede_cambiar_correo(empleado_soporte):
 
 
 def test_rn06_vincular_cuenta_crea_cuenta_de_acceso(cliente):
-    cliente.vincular_cuenta(IdentidadExterna("10987654321", "Laura", "laura@correo.co", True))
+    assert cliente.vincular_cuenta(IdentidadExterna("10987654321", "Laura", "laura@correo.co", True)) is True
     assert isinstance(cliente.cuenta, CuentaAcceso)
     assert cliente.cuenta.titular is cliente
     assert cliente.cuenta.proveedor == "Google"
     assert cliente.cuenta.coincide_con("10987654321")
 
 
-def test_rn06_vincular_falla_si_ya_tiene_cuenta(cliente):
+def test_rn03_vincular_devuelve_false_si_ya_tiene_cuenta(cliente):
     identidad = IdentidadExterna("dev|laura@correo.co", "Laura", "laura@correo.co", True)
-    cliente.vincular_cuenta(identidad)
+    assert cliente.vincular_cuenta(identidad) is True
     assert cliente.cuenta.proveedor == "dev"
-    with pytest.raises(ReglaNegocioError):
-        cliente.vincular_cuenta(identidad)
+    cuenta = cliente.cuenta
+    assert cliente.vincular_cuenta(IdentidadExterna("otro", "L", "laura@correo.co", True)) is False
+    assert cliente.cuenta is cuenta
 
 
-def test_rn06_distribuidor_no_es_autenticable_ni_vincula(distribuidor):
+def test_rn03_distribuidor_no_es_autenticable_ni_vincula(distribuidor):
     assert distribuidor.es_autenticable() is False
-    with pytest.raises(ReglaNegocioError):
-        distribuidor.vincular_cuenta(IdentidadExterna("x", "A", "a@b.co", True))
+    assert distribuidor.vincular_cuenta(IdentidadExterna("x", "A", "a@b.co", True)) is False
     assert distribuidor.cuenta is None
 
 
-def test_rn06_cliente_y_empleado_son_autenticables(cliente, empleado_soporte):
+def test_rn03_cliente_y_empleado_son_autenticables(cliente, empleado_soporte):
     assert cliente.es_autenticable() and empleado_soporte.es_autenticable()
 
 
 # --- RN-07 / RN-08 identidad --------------------------------------------------------------------
 
 
-def test_rn07_solo_correo_verificado_permite_prellenar_y_vincular_por_correo():
+def test_rn06_solo_correo_verificado_permite_prellenar_el_registro():
     assert IdentidadExterna("s1", "Ana", "Ana@X.co", True).puede_prellenar_registro() is True
     sin_verificar = IdentidadExterna("s2", "Ana", "ana@x.co", False)
     assert sin_verificar.puede_prellenar_registro() is False
@@ -143,7 +145,9 @@ def test_repr_de_usuario_no_incluye_el_correo(cliente):
 
 def test_rn07_empleado_sin_cuenta_vincula_en_primer_ingreso(empleado_soporte):
     assert empleado_soporte.cuenta is None
-    empleado_soporte.vincular_cuenta(IdentidadExterna("dev|soporte@chibchaweb.co", "S", "soporte@chibchaweb.co", True))
+    assert empleado_soporte.vincular_cuenta(
+        IdentidadExterna("dev|soporte@chibchaweb.co", "S", "soporte@chibchaweb.co", True)
+    )
     assert empleado_soporte.cuenta.identificador_externo == "dev|soporte@chibchaweb.co"
 
 
@@ -172,28 +176,29 @@ def test_cuenta_exige_titular():
         CuentaAcceso("sub", "Google", None)  # type: ignore[arg-type]
 
 
-# --- RN-09 bajas lógicas ------------------------------------------------------------------------
+# --- RN-15 bajas lógicas ------------------------------------------------------------------------
 
 
-def test_rn09_inactivar_es_baja_logica(cliente):
-    cliente.inactivar()
+def test_rn15_inactivar_es_baja_logica_y_devuelve_false_si_ya_estaba_inactivo(cliente):
+    assert cliente.inactivar() is True
     assert cliente.activo is False
+    assert cliente.inactivar() is False
 
 
-def test_rn09_eliminar_perfil_suspende_suscripciones(cliente, nueva_suscripcion):
+def test_rn15_eliminar_perfil_cancela_suscripciones(cliente, nueva_suscripcion):
     s1 = nueva_suscripcion(cliente, sitio="uno", id=1)
     s2 = nueva_suscripcion(cliente, sitio="dos", id=2)
     for s in list(cliente.suscripciones):
-        cliente.cancelar_suscripcion(s)
+        assert cliente.cancelar_suscripcion(s) is True
     cliente.inactivar()
-    assert cliente.suscripciones == ()
-    assert not s1.activa and not s2.activa
+    assert s1.estado is EstadoSuscripcion.CANCELADA and s2.estado is EstadoSuscripcion.CANCELADA
+    assert len(cliente.suscripciones) == 2  # la baja es lógica: siguen en la colección
 
 
-def test_rn09_cancelar_suscripcion_ajena_falla(cliente, nuevo_cliente, nueva_suscripcion):
+def test_rn15_cancelar_suscripcion_ajena_devuelve_false(cliente, nuevo_cliente, nueva_suscripcion):
     ajena = nueva_suscripcion(nuevo_cliente(correo="otro@x.co", id=11), id=99)
-    with pytest.raises(NoEncontradoError):
-        cliente.cancelar_suscripcion(ajena)
+    assert cliente.cancelar_suscripcion(ajena) is False
+    assert ajena.estado is EstadoSuscripcion.ACTIVA
 
 
 def test_agregar_suscripcion_de_otro_titular_falla_y_no_duplica(cliente, nuevo_cliente, nueva_suscripcion):
@@ -205,7 +210,7 @@ def test_agregar_suscripcion_de_otro_titular_falla_y_no_duplica(cliente, nuevo_c
         cliente.agregar_suscripcion(ajena)
 
 
-# --- RN-10 datos de facturación -----------------------------------------------------------------
+# --- RN-08 datos de facturación -----------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -221,40 +226,37 @@ def test_agregar_suscripcion_de_otro_titular_falla_y_no_duplica(cliente, nuevo_c
         (Direccion("Calle 1", "Bogotá", "110111", pais=""), False),
     ],
 )
-def test_rn10_direccion_validar(direccion, valida):
+def test_rn08_direccion_validar(direccion, valida):
     assert direccion.validar() is valida
 
 
-def test_rn10_direccion_pais_por_defecto_colombia():
+def test_rn08_direccion_pais_por_defecto_colombia():
     d = Direccion("Calle 1", "Bogotá", "110111")
     assert d.pais == "Colombia" and d.linea == "Calle 1" and d.ciudad == "Bogotá" and d.codigo_postal == "110111"
     assert "Bogotá" in repr(d)
 
 
 @freeze_time("2026-11-16 15:00:00")
-def test_rn10_validar_datos_facturacion_valida_direcciones_y_tarjeta(cliente):
+def test_rn08_validar_datos_facturacion_valida_direcciones_y_tarjeta(cliente):
     validador = ValidadorMedioPagoFalso()
     assert cliente.validar_datos_facturacion(validador) is True
     assert validador.verificados == [cliente.medio_pago]
 
 
 @freeze_time("2026-11-16 15:00:00")
-def test_rn10_direccion_invalida_falla_antes_de_la_tarjeta(nuevo_cliente):
+def test_rn08_direccion_invalida_falla_antes_de_la_tarjeta(nuevo_cliente):
     c = nuevo_cliente()
     c.residencia = Direccion("Calle 1", "Bogotá", "1")
     validador = ValidadorMedioPagoFalso()
-    with pytest.raises(ValidacionError) as e:
-        c.validar_datos_facturacion(validador)
-    assert e.value.campo == "residencia"
+    assert c.validar_datos_facturacion(validador) is False
     assert validador.verificados == []
     c.residencia = Direccion("Calle 1", "Bogotá", "110111")
     c.facturacion = Direccion("", "Bogotá", "110111")
-    with pytest.raises(ValidacionError) as e:
-        c.validar_datos_facturacion(validador)
-    assert e.value.campo == "facturacion"
+    assert c.validar_datos_facturacion(validador) is False
+    assert validador.verificados == []
 
 
-def test_rn10_cliente_exige_dos_direcciones_distintas_y_medio(nueva_tarjeta, cliente):
+def test_rn08_cliente_exige_dos_direcciones_distintas_y_medio(nueva_tarjeta, cliente):
     d = Direccion("Calle 1", "Bogotá", "110111")
     from chibchaweb.dominio.cuentas import Cliente
 
@@ -276,61 +278,55 @@ def test_rn10_cliente_exige_dos_direcciones_distintas_y_medio(nueva_tarjeta, cli
     assert cliente.medio_pago is nueva
 
 
-# --- RN-11 tarjeta ----------------------------------------------------------------------------
+# --- RN-09 tarjeta ----------------------------------------------------------------------------
 
 
 @freeze_time("2026-11-16 15:00:00")
-def test_rn11_tarjeta_valida(nueva_tarjeta):
+def test_rn09_tarjeta_valida(nueva_tarjeta):
     assert nueva_tarjeta().validar(ValidadorMedioPagoFalso()) is True
 
 
 @freeze_time("2026-11-16 15:00:00")
-def test_rn11a_numero_debe_cumplir_patron_de_franquicia(nueva_tarjeta):
-    with pytest.raises(ValidacionError) as e:
-        nueva_tarjeta(numero="5555555555554444").validar(ValidadorMedioPagoFalso())
-    assert e.value.campo == "numeroTarjeta"
+def test_rn09a_numero_debe_cumplir_patron_de_franquicia(nueva_tarjeta):
+    validador = ValidadorMedioPagoFalso()
+    assert nueva_tarjeta(numero="5555555555554444").validar(validador) is False
+    assert validador.verificados == []
 
 
 @freeze_time("2026-11-16 15:00:00")
-def test_rn11b_tarjeta_vencida_falla_y_mes_actual_es_vigente(nueva_tarjeta):
-    with pytest.raises(ValidacionError) as e:
-        nueva_tarjeta(vencimiento=date(2026, 10, 1)).validar(ValidadorMedioPagoFalso())
-    assert e.value.campo == "vencimiento"
+def test_rn09b_tarjeta_vencida_falla_y_mes_actual_es_vigente(nueva_tarjeta):
+    assert nueva_tarjeta(vencimiento=date(2026, 10, 1)).validar(ValidadorMedioPagoFalso()) is False
     assert nueva_tarjeta(vencimiento=date(2026, 11, 1)).esta_vigente() is True
     assert nueva_tarjeta(vencimiento=date(2026, 10, 31)).esta_vigente() is False
 
 
 @freeze_time("2026-11-16 15:00:00")
 @pytest.mark.parametrize("codigo", ["12", "12a", "", "12345"])
-def test_rn11c_codigo_de_seguridad_invalido(nueva_tarjeta, codigo):
-    with pytest.raises(ValidacionError) as e:
-        nueva_tarjeta(codigo=codigo).validar(ValidadorMedioPagoFalso())
-    assert e.value.campo == "codigoSeguridad"
+def test_rn09c_codigo_de_seguridad_invalido(nueva_tarjeta, codigo):
+    assert nueva_tarjeta(codigo=codigo).validar(ValidadorMedioPagoFalso()) is False
 
 
 @freeze_time("2026-11-16 15:00:00")
-def test_rn11c_codigo_de_cuatro_digitos_se_acepta_segun_modelo(nueva_tarjeta):
-    # El modelo (prioritario) admite 3 o 4 dígitos; RN-11 dice 3 (P-11).
+def test_rn09c_codigo_de_cuatro_digitos_se_acepta_segun_modelo(nueva_tarjeta):
+    # El modelo (prioritario) admite 3 o 4 dígitos; RN-09 dice 3.
     assert nueva_tarjeta(codigo="1234").validar(ValidadorMedioPagoFalso()) is True
 
 
 @freeze_time("2026-11-16 15:00:00")
-def test_rn11d_rechazo_del_validador_externo(nueva_tarjeta):
-    with pytest.raises(ValidacionError) as e:
-        nueva_tarjeta(numero=VISA_RECHAZADA_VALIDADOR).validar(ValidadorMedioPagoFalso())
-    assert e.value.campo == "numeroTarjeta"
+def test_rn09d_rechazo_del_validador_externo(nueva_tarjeta):
+    assert nueva_tarjeta(numero=VISA_RECHAZADA_VALIDADOR).validar(ValidadorMedioPagoFalso()) is False
 
 
 @freeze_time("2026-11-16 15:00:00")
-def test_rn11_orden_patron_antes_que_vigencia(nueva_tarjeta):
-    with pytest.raises(ValidacionError) as e:
-        nueva_tarjeta(numero="5555555555554444", vencimiento=date(2020, 1, 1)).validar(ValidadorMedioPagoFalso())
-    assert e.value.campo == "numeroTarjeta"
+def test_rn09_el_validador_externo_solo_se_consulta_si_pasa_lo_local(nueva_tarjeta):
+    validador = ValidadorMedioPagoFalso()
+    assert nueva_tarjeta(vencimiento=date(2020, 1, 1)).validar(validador) is False
+    assert nueva_tarjeta(numero="123").validar(validador) is False  # menos de 13 dígitos
+    assert validador.verificados == []
 
 
-def test_rn11_formato_basico_del_numero(visa):
-    with pytest.raises(ValidacionError):
-        TarjetaCredito("1234", date(2030, 1, 1), visa)
+def test_rn09_constructor_de_la_tarjeta(visa):
+    assert TarjetaCredito("1234", date(2030, 1, 1), visa).validar(ValidadorMedioPagoFalso()) is False
     with pytest.raises(ValidacionError):
         TarjetaCredito(VISA_OK, None, visa)  # type: ignore[arg-type]
     with pytest.raises(ValidacionError):
@@ -339,11 +335,11 @@ def test_rn11_formato_basico_del_numero(visa):
     assert t.numero == VISA_OK and t.vencimiento == date(2030, 1, 1) and t.franquicia is visa
 
 
-# --- RN-12 seguridad de la tarjeta -------------------------------------------------------------
+# --- RN-10 seguridad de la tarjeta -------------------------------------------------------------
 
 
 @freeze_time("2026-11-16 15:00:00")
-def test_rn12_codigo_de_seguridad_se_descarta_tras_validar(nueva_tarjeta):
+def test_rn10_codigo_de_seguridad_se_descarta_tras_validar(nueva_tarjeta):
     t = nueva_tarjeta(codigo="987")
     assert t.codigo_seguridad == "987"
     t.validar(ValidadorMedioPagoFalso())
@@ -351,53 +347,52 @@ def test_rn12_codigo_de_seguridad_se_descarta_tras_validar(nueva_tarjeta):
 
 
 @freeze_time("2026-11-16 15:00:00")
-def test_rn12_codigo_se_descarta_aunque_la_validacion_falle(nueva_tarjeta):
+def test_rn10_codigo_se_descarta_aunque_la_validacion_falle(nueva_tarjeta):
     t = nueva_tarjeta(numero=VISA_RECHAZADA_VALIDADOR, codigo="987")
-    with pytest.raises(ValidacionError):
-        t.validar(ValidadorMedioPagoFalso())
+    assert t.validar(ValidadorMedioPagoFalso()) is False
     assert t.codigo_seguridad is None
 
 
-def test_rn12_descripcion_enmascarada_y_repr_sin_datos_sensibles(nueva_tarjeta, cliente):
+def test_rn10_descripcion_enmascarada_y_repr_sin_datos_sensibles(nueva_tarjeta, cliente):
     t = nueva_tarjeta(codigo="987")
     assert t.descripcion() == "VISA •••• 4242"
     for texto in (repr(t), repr(cliente)):
         assert VISA_OK not in texto and "987" not in texto
 
 
-# --- RN-13 distribuidor que refiere -------------------------------------------------------------
+# --- RN-11 distribuidor que refiere ------------------------------------------------------------
 
 
-def test_rn13_asociar_distribuidor_y_agregar_referido(cliente, distribuidor):
-    cliente.asociar_distribuidor(distribuidor)
-    distribuidor.agregar_referido(cliente)
-    distribuidor.agregar_referido(cliente)  # sin duplicar
+def test_rn11_asociar_distribuidor_y_agregar_referido(cliente, distribuidor):
+    assert cliente.asociar_distribuidor(distribuidor) is True
+    assert distribuidor.agregar_referido(cliente) is True
+    assert distribuidor.agregar_referido(cliente) is False  # sin duplicar
     assert cliente.distribuidor is distribuidor
     assert distribuidor.referidos == (cliente,)
     assert distribuidor.cantidad_referidos() == 1
 
 
-def test_rn13_distribuidor_inactivo_o_distinto_falla(cliente, distribuidor):
+def test_rn11_distribuidor_inactivo_o_cliente_ya_asociado_devuelve_false(cliente, distribuidor):
     otro = Distribuidor("Otro", "otro@x.co", "1", "123", "DIS-OTRO01", id=31)
     otro.inactivar()
-    with pytest.raises(ReglaNegocioError):
-        cliente.asociar_distribuidor(otro)
-    cliente.asociar_distribuidor(distribuidor)
-    cliente.asociar_distribuidor(distribuidor)  # mismo: permitido
-    with pytest.raises(ReglaNegocioError):
-        cliente.asociar_distribuidor(Distribuidor("B", "b@x.co", "1", "1", "DIS-BBBBB2", id=32))
+    assert cliente.asociar_distribuidor(otro) is False
+    assert cliente.distribuidor is None
+    assert cliente.asociar_distribuidor(distribuidor) is True
+    assert cliente.asociar_distribuidor(distribuidor) is False  # ya tiene uno
+    assert cliente.asociar_distribuidor(Distribuidor("B", "b@x.co", "1", "1", "DIS-BBBBB2", id=32)) is False
+    assert cliente.distribuidor is distribuidor
 
 
-# --- RN-15 código del distribuidor --------------------------------------------------------------
+# --- RN-13 código del distribuidor --------------------------------------------------------------
 
 
 @pytest.mark.parametrize("codigo", ["DIS-ANDES1", "DIS-000000", "DIS-A1B2C3"])
-def test_rn15_codigo_distribuidor_valido(codigo):
+def test_rn13_codigo_distribuidor_valido(codigo):
     assert Distribuidor("A", "a@x.co", "1", "1", codigo).codigo == codigo
 
 
 @pytest.mark.parametrize("codigo", ["DIS-abc123", "DIS-12345", "XYZ-123456", "DIS-1234567", ""])
-def test_rn15_codigo_distribuidor_invalido(codigo):
+def test_rn13_codigo_distribuidor_invalido(codigo):
     with pytest.raises(ValidacionError) as e:
         Distribuidor("A", "a@x.co", "1", "1", codigo)
     assert e.value.campo == "codigo"
@@ -406,22 +401,59 @@ def test_rn15_codigo_distribuidor_invalido(codigo):
 # --- Distribuidor / Empleado / Rol / Franquicia -------------------------------------------------
 
 
-def test_rn19_determinar_categoria_recorre_estrategias(distribuidor, nuevo_cliente):
-    categorias = [CategoriaBasica(), CategoriaPremium()]
-    assert distribuidor.determinar_categoria(categorias).nombre() == "Básico"
+def test_rn13_el_distribuidor_empieza_basico_y_liquida_un_mes_despues_del_alta():
+    with freeze_time("2026-01-31 15:00:00"):
+        d = Distribuidor("A", "a@x.co", "1", "1", "DIS-AAAAA1")
+    assert d.categoria.nombre() == "Básico" and d.porcentaje_comision() == Decimal("0.10")
+    assert d.fecha_proxima_liquidacion == date(2026, 2, 28)
+    assert d.intentos_liquidacion == 0
+
+
+def test_rn24_recalcular_categoria_recorre_estrategias(distribuidor, nuevo_cliente):
+    opciones = [CategoriaBasica(), CategoriaPremium()]
+    assert distribuidor.recalcular_categoria(opciones) is False  # sigue Básica
     for i in range(101):
         distribuidor.agregar_referido(nuevo_cliente(correo=f"c{i}@x.co", id=100 + i))
     assert distribuidor.cantidad_referidos() == 101
-    assert distribuidor.determinar_categoria(categorias).nombre() == "Premium"
-    with pytest.raises(ReglaNegocioError):
-        distribuidor.determinar_categoria([CategoriaBasica()])
-    with pytest.raises(ReglaNegocioError):
-        distribuidor.determinar_categoria([])
+    assert distribuidor.recalcular_categoria(opciones) is True
+    assert distribuidor.categoria.nombre() == "Premium"
+    assert distribuidor.porcentaje_comision() == Decimal("0.15")
+    assert distribuidor.recalcular_categoria(opciones) is False  # ya era Premium
+
+
+def test_rn24_en_el_limite_de_100_referidos_sigue_basico(distribuidor, nuevo_cliente):
+    for i in range(100):
+        distribuidor.agregar_referido(nuevo_cliente(correo=f"c{i}@x.co", id=100 + i))
+    assert distribuidor.recalcular_categoria([CategoriaBasica(), CategoriaPremium()]) is False
+    assert distribuidor.categoria.nombre() == "Básico"
+
+
+def test_rn24_sin_estrategia_aplicable_no_cambia_la_categoria(distribuidor, nuevo_cliente):
+    for i in range(101):
+        distribuidor.agregar_referido(nuevo_cliente(correo=f"c{i}@x.co", id=100 + i))
+    assert distribuidor.recalcular_categoria([CategoriaBasica()]) is False
+    assert distribuidor.recalcular_categoria([]) is False
+    assert distribuidor.categoria.nombre() == "Básico"
+
+
+def test_rn25_requiere_liquidacion_incluye_los_pendientes_de_dias_anteriores():
+    d = Distribuidor("A", "a@x.co", "1", "1", "DIS-AAAAA1", fecha_proxima_liquidacion=date(2026, 12, 1))
+    assert d.requiere_liquidacion(date(2026, 11, 30)) is False
+    assert d.requiere_liquidacion(date(2026, 12, 1)) is True
+    assert d.requiere_liquidacion(date(2026, 12, 9)) is True  # quedó pendiente de un día anterior
+
+
+def test_rn27_intentos_de_liquidacion():
+    d = Distribuidor("A", "a@x.co", "1", "1", "DIS-AAAAA1")
+    assert d.registrar_intento_fallido() == 1
+    assert d.registrar_intento_fallido() == 2
+    d.reiniciar_intentos()
+    assert d.intentos_liquidacion == 0
+    with pytest.raises(ValidacionError):
+        Distribuidor("A", "a@x.co", "1", "1", "DIS-AAAAA1", intentos_liquidacion=-1)
 
 
 def test_distribuidor_comisiones_y_documento(distribuidor):
-    from chibchaweb.dominio.facturacion import Comision
-
     c = Comision(date(2026, 11, 1), date(2026, 11, 30), 0, "Básico", "0.10", distribuidor, id=1)
     distribuidor.agregar_comision(c)
     distribuidor.agregar_comision(c)
@@ -435,11 +467,12 @@ def test_distribuidor_comisiones_y_documento(distribuidor):
 def test_empleado_rol_y_permisos(empleado_soporte, catalogo):
     assert empleado_soporte.puede_realizar("ATENDER_TICKETS")
     assert not empleado_soporte.puede_realizar("MIGRAR_DATOS")
-    empleado_soporte.cambiar_rol(catalogo.buscar_rol(3))
+    assert not hasattr(empleado_soporte, "cambiar_rol")  # el modelo corregido la retiró
+    empleado_soporte.rol = catalogo.buscar_rol(3)
     assert empleado_soporte.rol.nombre == "Administrador"
     assert empleado_soporte.puede_realizar("MIGRAR_DATOS")
     with pytest.raises(ValidacionError):
-        empleado_soporte.cambiar_rol(None)  # type: ignore[arg-type]
+        empleado_soporte.rol = None  # type: ignore[assignment]
     empleado_soporte.documento = "E-2000"
     assert empleado_soporte.documento == "E-2000"
     with pytest.raises(ValidacionError):
@@ -459,8 +492,8 @@ def test_rol_otorgar_revocar_permite():
     rol.otorgar("REGISTRAR_TICKET")
     rol.otorgar("REGISTRAR_TICKET")
     assert rol.permite("REGISTRAR_TICKET") and len(rol.operaciones) == 2
-    rol.revocar("REGISTRAR_TICKET")
-    rol.revocar("NO_EXISTE")
+    assert rol.revocar("REGISTRAR_TICKET") is True
+    assert rol.revocar("NO_EXISTE") is False
     assert not rol.permite("REGISTRAR_TICKET") and rol.nombre == "Soporte" and "Soporte" in repr(rol)
 
 
@@ -481,34 +514,11 @@ def test_b7_la_cuenta_pasada_al_constructor_debe_tener_al_usuario_como_titular(c
     assert e.value.campo == "cuenta"
 
 
-# --- Un empleado o distribuidor inactivo no se modifica (revisión final, 5) -----------------------------
+# --- Retiros del modelo corregido ---------------------------------------------------------------------
 
 
-def test_empleado_inactivo_no_admite_cambios(empleado_soporte, cliente):
-    rol = empleado_soporte.rol
-    empleado_soporte.inactivar()
-    cambios = [
-        lambda: setattr(empleado_soporte, "nombre", "Otro"),
-        lambda: setattr(empleado_soporte, "correo", "otro@x.co"),
-        lambda: setattr(empleado_soporte, "telefono", "123"),
-        lambda: setattr(empleado_soporte, "documento", "X-9"),
-        lambda: empleado_soporte.cambiar_rol(rol),
-    ]
-    for cambio in cambios:
-        with pytest.raises(EstadoInvalidoError):
-            cambio()
-    assert empleado_soporte.nombre != "Otro" and empleado_soporte.documento != "X-9"
+def test_el_modelo_corregido_retiro_operaciones_de_usuarios_y_suscripciones(distribuidor):
+    assert not hasattr(distribuidor, "determinar_categoria")
+    from chibchaweb.dominio.hospedaje import Suscripcion
 
-
-def test_distribuidor_inactivo_no_admite_cambios(distribuidor):
-    distribuidor.inactivar()
-    for atributo, valor in (("nombre", "Otro"), ("correo", "otro@x.co"), ("telefono", "123"), ("documento", "X-9")):
-        with pytest.raises(EstadoInvalidoError):
-            setattr(distribuidor, atributo, valor)
-    assert distribuidor.nombre != "Otro"
-
-
-def test_empleado_y_distribuidor_activos_se_modifican(empleado_soporte, distribuidor):
-    empleado_soporte.nombre = "Nuevo"
-    distribuidor.telefono = "3000000000"
-    assert empleado_soporte.nombre == "Nuevo" and distribuidor.telefono == "3000000000"
+    assert not hasattr(Suscripcion, "activa") and not hasattr(Suscripcion, "esta_vencida")

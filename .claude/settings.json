@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Bash(docker compose:*)",
+      "Bash(pytest:*)",
+      "Bash(python manage.py:*)",
+      "Bash(lint-imports:*)",
+      "Bash(ruff:*)",
+      "Bash(pip install:*)",
+      "Bash(npm:*)",
+      "Bash(npx ng:*)",
+      "Bash(ng:*)",
+      "Bash(npx playwright:*)",
+      "Bash(git status:*)",
+      "Bash(git diff:*)",
+      "Bash(git log:*)",
+      "Bash(git add:*)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(./backend/.env)",
+      "Edit(./docs/schema.sql)",
+      "Bash(git push:*)",
+      "Bash(docker compose down -v:*)"
+    ]
+  }
+}

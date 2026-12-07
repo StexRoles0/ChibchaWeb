@@ -1,28 +1,27 @@
-import { ChangeDetectionStrategy, Component, inject, OnInit, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
 import { FormControl, ReactiveFormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { Algoritmo, ALGORITMOS, ContingenciaApi } from '../../core/api/contingencia.api';
-import { ResumenDTO } from '../../core/api/dto';
 import { ErrorApi } from '../../core/errores';
-import { etiquetaEvento } from '../../shared/evento-respaldo';
-import { CeldaTabla, ColumnaTabla, Tabla } from '../../shared/tabla';
 
 /**
- * M-20 · Contingencia de base de datos (RT04). Algoritmo de cifrado del respaldo (RN-29),
- * eventos pendientes en el archivo de respaldo y sincronización (RN-30).
+ * M-20 · Contingencia de base de datos (RT04). *Aplicar* cambia el algoritmo de cifrado
+ * (`cambiarAlgoritmoCifrado`: los registros pendientes se vuelven a cifrar) y *Sincronizar
+ * respaldo* reinserta los eventos respaldados (`sincronizarRespaldo`, RN-37). Sin tabla de
+ * pendientes (P-01 → D-18).
  */
 @Component({
   selector: 'app-contingencia',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ReactiveFormsModule, RouterLink, Tabla, CeldaTabla],
+  imports: [ReactiveFormsModule, RouterLink],
   template: `
     <section class="pagina">
       <div>
         <p class="migas"><a routerLink="/admin">Administración</a> / Contingencia</p>
         <h1>Contingencia de base de datos</h1>
         <p class="subtitulo">
-          Si la base de datos falla tras una acción irreversible, el evento se respalda cifrado en
+          Si una escritura falla porque la base de datos no está disponible, se respalda cifrada en
           un archivo plano.
         </p>
       </div>
@@ -31,7 +30,7 @@ import { CeldaTabla, ColumnaTabla, Tabla } from '../../shared/tabla';
         <form class="tarjeta" (submit)="aplicar($event)">
           <h2>Algoritmo de cifrado</h2>
           <p class="texto">
-            Se aplica a los respaldos nuevos. Cada registro guarda con qué algoritmo se cifró.
+            Al cambiarlo, los registros pendientes se vuelven a cifrar con el nuevo algoritmo.
           </p>
 
           <fieldset class="segmentos">
@@ -70,39 +69,10 @@ import { CeldaTabla, ColumnaTabla, Tabla } from '../../shared/tabla';
 
         <div class="tarjeta">
           <h2>Respaldo pendiente</h2>
-          <p class="texto" role="status">
-            @if (cargando()) {
-              Consultando el respaldo…
-            } @else if (!errorLista()) {
-              {{ pendientes().length }}
-              {{ pendientes().length === 1 ? 'evento pendiente' : 'eventos pendientes' }} de
-              sincronizar.
-            }
+          <p class="texto">
+            Los eventos que no pudieron escribirse mientras la base de datos estaba caída esperan en
+            el archivo de respaldo. Sincronízalos cuando la base de datos esté disponible.
           </p>
-
-          @if (errorLista(); as e) {
-            <div class="aviso error" role="alert">
-              <p>{{ e }}</p>
-              <button type="button" class="boton secundario" (click)="cargar()">Reintentar</button>
-            </div>
-          } @else if (!cargando()) {
-            <div class="tabla">
-              <app-tabla
-                [columnas]="columnas"
-                [filas]="pendientes()"
-                descripcion="Eventos pendientes en el respaldo"
-                textoVacio="No hay eventos pendientes en el respaldo."
-              >
-                <ng-template appCelda let-fila let-columna="columna">
-                  @if (columna.clave === 'titulo') {
-                    {{ evento(fila.titulo) }}
-                  } @else {
-                    {{ fila[columna.clave] }}
-                  }
-                </ng-template>
-              </app-tabla>
-            </div>
-          }
 
           @if (resultadoSync(); as r) {
             <div
@@ -118,14 +88,10 @@ import { CeldaTabla, ColumnaTabla, Tabla } from '../../shared/tabla';
             <button
               type="button"
               class="boton"
-              [disabled]="sincronizando() || pendientes().length === 0"
+              [disabled]="sincronizando()"
               (click)="sincronizar()"
             >
-              {{
-                sincronizando()
-                  ? 'Sincronizando…'
-                  : 'Sincronizar respaldo (' + pendientes().length + ')'
-              }}
+              {{ sincronizando() ? 'Sincronizando…' : 'Sincronizar respaldo' }}
             </button>
           </div>
         </div>
@@ -213,19 +179,11 @@ import { CeldaTabla, ColumnaTabla, Tabla } from '../../shared/tabla';
     }
   `,
 })
-export class Contingencia implements OnInit {
+export class Contingencia {
   private readonly api = inject(ContingenciaApi);
 
   protected readonly algoritmos = ALGORITMOS;
   protected readonly algoritmo = new FormControl<Algoritmo>('AES', { nonNullable: true });
-  protected readonly columnas: ColumnaTabla[] = [
-    { clave: 'titulo', titulo: 'Tipo de evento' },
-    { clave: 'subtitulo', titulo: 'Algoritmo' },
-  ];
-
-  protected readonly pendientes = signal<ResumenDTO[]>([]);
-  protected readonly cargando = signal(true);
-  protected readonly errorLista = signal<string | null>(null);
 
   protected readonly aplicando = signal(false);
   protected readonly avisoAlgoritmo = signal<string | null>(null);
@@ -234,81 +192,32 @@ export class Contingencia implements OnInit {
   protected readonly sincronizando = signal(false);
   protected readonly resultadoSync = signal<{ clase: string; texto: string } | null>(null);
 
-  protected evento(tipo: string): string {
-    return etiquetaEvento(tipo);
-  }
-
-  ngOnInit(): void {
-    void this.cargar();
-  }
-
-  protected async cargar(): Promise<void> {
-    this.cargando.set(true);
-    this.errorLista.set(null);
-    try {
-      this.pendientes.set(await firstValueFrom(this.api.pendientes()));
-    } catch (e) {
-      this.errorLista.set((e as ErrorApi).mensaje);
-    } finally {
-      this.cargando.set(false);
-    }
-  }
-
+  /** `PUT /contingencia/algoritmo` */
   protected async aplicar(ev?: Event): Promise<void> {
     ev?.preventDefault();
     this.avisoAlgoritmo.set(null);
     this.errorAlgoritmo.set(null);
     this.aplicando.set(true);
-    const nombre = this.algoritmo.value;
     try {
-      await firstValueFrom(this.api.cambiarAlgoritmo(nombre));
-      this.avisoAlgoritmo.set(
-        `Algoritmo aplicado: ${nombre}. Los respaldos nuevos usarán este cifrado.`,
-      );
+      const r = await firstValueFrom(this.api.cambiarAlgoritmoCifrado(this.algoritmo.value));
+      if (r.exito) this.avisoAlgoritmo.set(r.mensaje);
+      else this.errorAlgoritmo.set(r.mensaje);
     } catch (e) {
-      const err = e as ErrorApi;
-      if (err.codigo !== 'CONTINGENCIA') this.errorAlgoritmo.set(err.mensaje);
+      this.errorAlgoritmo.set((e as ErrorApi).mensaje);
     } finally {
       this.aplicando.set(false);
     }
   }
 
+  /** `POST /contingencia/sincronizacion`: el `mensaje` dice cuántos eventos se sincronizaron. */
   protected async sincronizar(): Promise<void> {
     this.resultadoSync.set(null);
     this.sincronizando.set(true);
-    const antes = this.pendientes().length;
     try {
-      const r = await firstValueFrom(this.api.sincronizar());
-      await this.cargar();
-      const quedan = this.pendientes().length;
-      this.resultadoSync.set(
-        quedan > 0 && r.sincronizados < antes
-          ? {
-              clase: 'advertencia',
-              texto: `La sincronización se detuvo tras ${r.sincronizados} de ${antes} eventos; el respaldo no se vació.`,
-            }
-          : {
-              clase: 'exito',
-              texto: `Se sincronizaron ${r.sincronizados} ${r.sincronizados === 1 ? 'evento' : 'eventos'}. El respaldo quedó al día.`,
-            },
-      );
+      const r = await firstValueFrom(this.api.sincronizarRespaldo());
+      this.resultadoSync.set({ clase: r.exito ? 'exito' : 'advertencia', texto: r.mensaje });
     } catch (e) {
-      const err = e as ErrorApi;
-      this.resultadoSync.set(
-        err.codigo === 'CONTINGENCIA'
-          ? {
-              clase: 'advertencia',
-              texto: 'La base de datos sigue sin responder; el respaldo se conserva intacto.',
-            }
-          : {
-              clase: 'error',
-              // Todo o nada (D-27): si un evento falla, no se aplica ninguno y el respaldo se conserva.
-              texto:
-                err.estado === 422
-                  ? `${err.mensaje} No se aplicó ningún evento; el respaldo se conserva.`
-                  : err.mensaje,
-            },
-      );
+      this.resultadoSync.set({ clase: 'error', texto: (e as ErrorApi).mensaje });
     } finally {
       this.sincronizando.set(false);
     }

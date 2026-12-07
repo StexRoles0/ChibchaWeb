@@ -7,14 +7,8 @@ import pytest
 from chibchaweb.dominio.cuentas import Cliente, Direccion, Distribuidor, TarjetaCredito
 from chibchaweb.dominio.hospedaje import Plataforma, SitioWeb, Suscripcion
 from chibchaweb.dominio.integraciones import IdentidadExterna
-from chibchaweb.dominio.respaldo import (
-    ArchivoPlano,
-    CifradoAES,
-    CifradoCamellia,
-    CifradoChaCha20,
-    CifradoTwofish,
-    GestorContingencia,
-)
+from chibchaweb.dominio.migracion import CreadorRegistroLegado
+from chibchaweb.dominio.respaldo import ArchivoPlano, CifradoAES, GestorContingencia
 from chibchaweb.persistencia.mapeadores import (
     MapeadorCatalogo,
     MapeadorComision,
@@ -41,8 +35,7 @@ def ruta_respaldo(tmp_path):
 
 @pytest.fixture
 def gestor(ruta_respaldo):
-    algoritmos = [CifradoAES(CLAVE), CifradoChaCha20(CLAVE), CifradoCamellia(CLAVE), CifradoTwofish(CLAVE)]
-    return GestorContingencia(algoritmos, "AES", ArchivoPlano(str(ruta_respaldo)))
+    return GestorContingencia(CifradoAES(CLAVE), ArchivoPlano(str(ruta_respaldo)))
 
 
 @pytest.fixture
@@ -76,17 +69,8 @@ def tickets(gestor):
 
 
 @pytest.fixture
-def migraciones():
-    from chibchaweb.dominio.migracion import CreadorClienteLegado, CreadorHostingLegado, CreadorPagoLegado
-
-    catalogo = MapeadorCatalogo()
-    return MapeadorMigracion(
-        [
-            CreadorClienteLegado(catalogo.listar_franquicias()),
-            CreadorHostingLegado(catalogo.listar_paquetes(), catalogo.listar_planes()),
-            CreadorPagoLegado(),
-        ]
-    )
+def migraciones(gestor):
+    return MapeadorMigracion(gestor, CreadorRegistroLegado(MapeadorCatalogo()))
 
 
 # --- fábricas de objetos del dominio -----------------------------------------------------------
@@ -111,7 +95,14 @@ def nuevo_cliente(catalogo):
 
 @pytest.fixture
 def distribuidor(usuarios):
-    d = Distribuidor("Andes Digital 2", "otro@andesdigital.co", "6015556678", "900999111", "DIS-TEST01")
+    d = Distribuidor(
+        "Andes Digital 2",
+        "otro@andesdigital.co",
+        "6015556678",
+        "900999111",
+        "DIS-TEST01",
+        fecha_proxima_liquidacion=date(2026, 12, 1),
+    )
     usuarios.insertar(d)
     return d
 

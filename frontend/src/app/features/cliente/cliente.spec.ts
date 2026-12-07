@@ -1,57 +1,62 @@
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, convertToParamMap, provideRouter, Router } from '@angular/router';
 import { BehaviorSubject, of, throwError } from 'rxjs';
-import { ClientesApi } from '../../core/api/clientes.api';
 import { AccesoApi } from '../../core/api/acceso.api';
-import { DetalleDTO } from '../../core/api/dto';
+import { ClientesApi } from '../../core/api/clientes.api';
+import { CambiosPerfil } from '../../core/api/dto';
 import { USUARIOS_SIMULADOS } from '../../core/api/simulado/sesiones';
 import { SesionStore } from '../../core/auth/sesion.store';
-import { EditarPerfil, nombreCortoDeSitio } from './editar';
+import { fechaCorta } from '../../shared/formato';
+import { EditarPerfil } from './editar';
 import { InicioCliente } from './inicio';
-import { aPerfil, PerfilStore } from './perfil.store';
+import { dominioDeSitio, PerfilStore } from './perfil.store';
 import { Perfil } from './perfil';
-import { camposDeDetalle, fechaCorta } from '../../shared/formato';
 
-const DETALLE: DetalleDTO = {
-  id: 1,
-  titulo: 'Steven Navarro Parrales',
-  campos: [
-    'nombre: Steven Navarro Parrales',
-    'correo: steven@correo.co',
-    'telefono: 300 412 5587',
-    'lineaResidencia: Calle 24 # 7-31',
-    'ciudadResidencia: Sogamoso',
-    'codigoPostalResidencia: 152210',
-    'lineaFacturacion: Calle 24 # 7-31',
-    'ciudadFacturacion: Sogamoso',
-    'codigoPostalFacturacion: 152210',
-    'tarjeta: VISA •••• 1111',
-    'franquicia: VISA',
-    'vencimiento: 2028-08-01',
-    'idSuscripcion: 7',
-    'sitio: cafedeboyaca.chibchaweb.com',
-    'plataforma: UNIX',
-    'idPaquete: 3',
-    'paquete: Chibcha-Platino',
-    'idPlan: 4',
-    'plan: Anual',
-    'montoPeriodo: 204.00',
-    'fechaCorte: 2027-09-14',
-    'distribuidor: ',
-    'activo: true',
-  ],
+/** Deja correr las promesas del componente (cargas con firstValueFrom) y la detección de cambios. */
+const asentar = async (f: { detectChanges(): void; whenStable(): Promise<unknown> }) => {
+  f.detectChanges();
+  await new Promise((r) => setTimeout(r));
+  await f.whenStable();
+};
+
+const PERFIL: CambiosPerfil = {
+  datosPersonales: {
+    nombre: 'Steven Navarro Parrales',
+    correo: 'steven@correo.co',
+    telefono: '300 412 5587',
+    lineaResidencia: 'Calle 24 # 7-31',
+    ciudadResidencia: 'Sogamoso',
+    codigoPostalResidencia: '152210',
+    sitio: 'cafedeboyaca',
+    plataforma: 'UNIX',
+  },
+  idPaquete: 3,
+  idPlan: 4,
+  datosPago: {
+    lineaFacturacion: 'Calle 24 # 7-31',
+    ciudadFacturacion: 'Sogamoso',
+    codigoPostalFacturacion: '152210',
+    numeroTarjeta: '•••• 1111',
+    vencimiento: '2028-08-01',
+    codigoSeguridad: '',
+    franquicia: 'VISA',
+  },
 };
 const CAT = {
-  paquetes: () => of([{ id: 3, titulo: 'Chibcha-Platino', subtitulo: '20.00', estado: 'ACTIVO' }]),
-  planes: () => of([{ id: 4, titulo: 'Anual', subtitulo: '12|0.15', estado: 'ACTIVO' }]),
+  paquetes: () =>
+    of({ exito: true, registros: ['3|Chibcha-Platino|20.00|Alto tráfico'], detalleRegistro: [] }),
+  planes: () => of({ exito: true, registros: ['4|Anual|12|0.15'], detalleRegistro: [] }),
 };
+const valida = () => of({ valido: true, errores: [] });
+const op = (o: object = {}) =>
+  of({ exito: true, mensaje: 'Cambios guardados.', enContingencia: false, ...o });
 
 function montar(clientes: Partial<ClientesApi>, extra: Record<string, unknown>[] = []) {
   TestBed.configureTestingModule({
     providers: [
       provideRouter([]),
       PerfilStore,
-      { provide: ClientesApi, useValue: clientes },
+      { provide: ClientesApi, useValue: { consultarPerfil: () => of(PERFIL), ...clientes } },
       { provide: AccesoApi, useValue: { ...CAT, sesion: () => of(USUARIOS_SIMULADOS.cliente!) } },
       ...(extra as never[]),
     ],
@@ -59,45 +64,32 @@ function montar(clientes: Partial<ClientesApi>, extra: Record<string, unknown>[]
   TestBed.inject(SesionStore).establecer(USUARIOS_SIMULADOS.cliente);
 }
 
-describe('formato y DetalleDTO', () => {
-  it('parsea "clave: valor" y conserva los dos puntos del valor', () => {
-    const c = camposDeDetalle({ id: 1, titulo: 't', campos: ['a: 1', 'hora: 10:30', 'vacio: '] });
-    expect(c).toEqual({ a: '1', hora: '10:30', vacio: '' });
+describe('formato del perfil', () => {
+  it('fecha corta y subdominio del sitio', () => {
     expect(fechaCorta('2027-09-14')).toBe('14 sep 2027');
-    expect(nombreCortoDeSitio('cafedeboyaca.chibchaweb.com')).toBe('cafedeboyaca');
-    expect(nombreCortoDeSitio('cafe')).toBe('cafe');
-  });
-
-  it('aPerfil tipa ids y activo', () => {
-    const p = aPerfil(camposDeDetalle(DETALLE));
-    expect(p).toMatchObject({
-      idSuscripcion: 7,
-      idPaquete: 3,
-      idPlan: 4,
-      activo: true,
-      distribuidor: '',
-    });
+    expect(dominioDeSitio('cafedeboyaca')).toBe('cafedeboyaca.chibchaweb.co');
+    expect(dominioDeSitio('mio.chibchaweb.co')).toBe('mio.chibchaweb.co');
   });
 });
 
 describe('M-05 Inicio del cliente', () => {
-  it('sale de GET /clientes/me: sitio, paquete y plan con monto, próximo cobro y tarjeta', async () => {
-    montar({ detalle: () => of(DETALLE) });
+  it('sale de consultarPerfil y del catálogo: sitio, paquete y plan con monto, medio de pago', async () => {
+    montar({});
     const f = TestBed.createComponent(InicioCliente);
-    await f.whenStable();
-    const t = (f.nativeElement as HTMLElement).textContent!;
+    await asentar(f);
+    const t = (f.nativeElement as HTMLElement).textContent!.replace(/\s+/g, ' ');
     expect(t).toContain('Hola, Steven');
-    expect(t).toContain('cafedeboyaca.chibchaweb.com');
+    expect(t).toContain('cafedeboyaca.chibchaweb.co');
     expect(t).toContain('Activo');
+    expect(t).toContain('Chibcha-Platino');
     expect(t).toContain('Plan anual · US$ 204.00');
-    expect(t).toContain('14 sep 2027');
-    expect(t).toContain('VISA •••• 1111');
+    expect(t).toContain('•••• 1111');
   });
 
   it('si falla muestra el error con Reintentar', async () => {
-    montar({ detalle: () => throwError(() => ({ estado: 500, mensaje: 'Falló' })) });
+    montar({ consultarPerfil: () => throwError(() => ({ estado: 500, mensaje: 'Falló' })) });
     const f = TestBed.createComponent(InicioCliente);
-    await f.whenStable();
+    await asentar(f);
     const el = f.nativeElement as HTMLElement;
     expect(el.querySelector('.aviso.error')?.textContent).toContain('Falló');
     expect(el.textContent).toContain('Reintentar');
@@ -106,84 +98,106 @@ describe('M-05 Inicio del cliente', () => {
 
 describe('M-06 Perfil y M-08 Eliminar', () => {
   it('M-06 muestra datos personales, hospedaje y las dos acciones', async () => {
-    montar({ detalle: () => of(DETALLE) });
+    montar({});
     const f = TestBed.createComponent(Perfil);
-    await f.whenStable();
+    await asentar(f);
     const el = f.nativeElement as HTMLElement;
     const t = el.textContent!;
     expect(t).toContain('Calle 24 # 7-31, Sogamoso');
-    expect(t).toContain('Sin distribuidor');
     expect(t).toContain('Unix');
+    expect(t).toContain('Anual (−15 %)');
     expect(t).toContain('VISA •••• 1111 · vence 08/28');
     expect(el.querySelector('a[href="/cliente/perfil/editar"]')).not.toBeNull();
     expect(el.querySelector('a[href="/cliente/perfil/eliminar"]')).not.toBeNull();
     expect(el.querySelector('[role="dialog"]')).toBeNull();
   });
 
-  it('M-08: el botón se habilita solo con el correo correcto y elimina (204) → /acceso', async () => {
-    const eliminar = vi.fn(() => of(undefined));
-    montar({ detalle: () => of(DETALLE), eliminar });
+  async function abrirEliminar(clientes: Partial<ClientesApi>) {
+    montar(clientes);
     const router = TestBed.inject(Router);
     vi.spyOn(router, 'url', 'get').mockReturnValue('/cliente/perfil/eliminar');
     const nav = vi.spyOn(router, 'navigateByUrl').mockResolvedValue(true);
     const f = TestBed.createComponent(Perfil);
-    await f.whenStable();
+    await asentar(f);
     const el = f.nativeElement as HTMLElement;
-    expect(el.querySelector('[role="dialog"]')).not.toBeNull();
-    const confirmar = () =>
+    const boton = (texto: string) =>
       Array.from(el.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')).find((b) =>
-        b.textContent?.includes('Eliminar mi cuenta'),
+        b.textContent?.includes(texto),
       )!;
-    expect(confirmar().disabled).toBe(true);
+    const escribir = async (valor: string) => {
+      const input = el.querySelector<HTMLInputElement>('#correo-confirmacion')!;
+      input.value = valor;
+      input.dispatchEvent(new Event('input'));
+      await asentar(f);
+    };
+    return { f, el, nav, boton, escribir };
+  }
 
-    const input = el.querySelector<HTMLInputElement>('#correo-confirmacion')!;
-    input.value = 'otro@correo.co';
-    input.dispatchEvent(new Event('input'));
-    await f.whenStable();
-    expect(confirmar().disabled).toBe(true);
+  it('M-08: verifica el correo antes de eliminar; solo entonces se habilita Eliminar mi cuenta', async () => {
+    const verificarCorreo = vi.fn((c: string) =>
+      of(
+        c.toLowerCase() === 'steven@correo.co'
+          ? { valido: true, errores: [] }
+          : {
+              valido: false,
+              errores: ['correoIngresado: El correo no coincide con el registrado.'],
+            },
+      ),
+    );
+    const eliminarPerfil = vi.fn(() => op({ mensaje: 'Perfil eliminado.' }));
+    const { f, el, nav, boton, escribir } = await abrirEliminar({
+      verificarCorreo,
+      eliminarPerfil,
+    });
+    expect(el.textContent).toContain('tu suscripción se cancelará');
+    expect(boton('Eliminar mi cuenta').disabled).toBe(true);
 
-    input.value = 'Steven@Correo.co';
-    input.dispatchEvent(new Event('input'));
-    await f.whenStable();
-    expect(confirmar().disabled).toBe(false);
+    await escribir('otro@correo.co');
+    boton('Verificar').click();
+    await asentar(f);
+    expect(boton('Eliminar mi cuenta').disabled).toBe(true);
+    expect(el.querySelector('[role="dialog"] .error')?.textContent).toContain('no coincide');
+    expect(eliminarPerfil).not.toHaveBeenCalled();
 
-    confirmar().click();
-    await f.whenStable();
-    expect(eliminar).toHaveBeenCalledOnce();
+    await escribir('Steven@Correo.co');
+    boton('Verificar').click();
+    await asentar(f);
+    expect(el.querySelector('[role="dialog"]')?.textContent).toContain('Correo verificado');
+    expect(boton('Eliminar mi cuenta').disabled).toBe(false);
+
+    boton('Eliminar mi cuenta').click();
+    await asentar(f);
+    expect(eliminarPerfil).toHaveBeenCalledOnce();
     expect(TestBed.inject(SesionStore).sesion()).toBeNull();
     expect(nav).toHaveBeenCalledWith('/acceso');
   });
 
-  it('M-08: si el servidor rechaza, el error queda dentro del diálogo y la sesión sigue', async () => {
-    montar({
-      detalle: () => of(DETALLE),
-      eliminar: () =>
-        throwError(() => ({ estado: 409, codigo: 'ESTADO_INVALIDO', mensaje: 'Ya está inactivo' })),
+  it('M-08: cambiar el correo después de verificar invalida la verificación', async () => {
+    const { f, boton, escribir } = await abrirEliminar({ verificarCorreo: valida });
+    await escribir('steven@correo.co');
+    boton('Verificar').click();
+    await asentar(f);
+    expect(boton('Eliminar mi cuenta').disabled).toBe(false);
+    await escribir('steven@correo.com');
+    expect(boton('Eliminar mi cuenta').disabled).toBe(true);
+  });
+
+  it('M-08: exito=false muestra el mensaje en el diálogo y la sesión sigue', async () => {
+    const { f, el, boton, escribir } = await abrirEliminar({
+      verificarCorreo: valida,
+      eliminarPerfil: () => op({ exito: false, mensaje: 'Ya está inactivo' }),
     });
-    vi.spyOn(TestBed.inject(Router), 'url', 'get').mockReturnValue('/cliente/perfil/eliminar');
-    const f = TestBed.createComponent(Perfil);
-    await f.whenStable();
-    const el = f.nativeElement as HTMLElement;
-    const input = el.querySelector<HTMLInputElement>('#correo-confirmacion')!;
-    input.value = 'steven@correo.co';
-    input.dispatchEvent(new Event('input'));
-    await f.whenStable();
-    Array.from(el.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'))
-      .find((b) => b.textContent?.includes('Eliminar mi cuenta'))!
-      .click();
-    await f.whenStable();
+    await escribir('steven@correo.co');
+    boton('Verificar').click();
+    await asentar(f);
+    boton('Eliminar mi cuenta').click();
+    await asentar(f);
     expect(el.querySelector('[role="dialog"] .aviso.error')?.textContent).toContain(
       'Ya está inactivo',
     );
     expect(TestBed.inject(SesionStore).esCliente()).toBe(true);
   });
 });
-
-const asentar = async (f: { detectChanges(): void; whenStable(): Promise<unknown> }) => {
-  f.detectChanges();
-  await new Promise((r) => setTimeout(r));
-  await f.whenStable();
-};
 
 describe('M-07 Modificar perfil', () => {
   function editar(pestana: string | null, clientes: Partial<ClientesApi>) {
@@ -207,88 +221,73 @@ describe('M-07 Modificar perfil', () => {
     i.dispatchEvent(new Event('input'));
   };
 
-  it('PERSONAL: precarga, bloquea el correo y manda solo el bloque personal', async () => {
-    const modificar = vi.fn(() => of(undefined));
-    const { f, el } = editar(null, { detalle: () => of(DETALLE), modificar });
+  it('datos personales: valida con validarDatosPerfil y manda CambiosPerfil solo con datosPersonales', async () => {
+    const validarDatosPerfil = vi.fn(valida);
+    const guardarCambios = vi.fn(() => op());
+    const { f, el } = editar(null, { validarDatosPerfil, guardarCambios });
     await asentar(f);
     expect(el.querySelectorAll('[role="tab"]')).toHaveLength(3);
     expect(el.querySelector('#pestana-PERSONAL')?.getAttribute('aria-selected')).toBe('true');
     expect(el.querySelector<HTMLInputElement>('#correo')!.readOnly).toBe(true);
+    expect(el.querySelector<HTMLInputElement>('#nombre')!.readOnly).toBe(true);
     expect(el.querySelector<HTMLInputElement>('#sitio')!.value).toBe('cafedeboyaca');
 
     escribir(el, 'telefono', '310 555 0198');
     await asentar(f);
     guardar(el).click();
     await asentar(f);
-    expect(modificar).toHaveBeenCalledOnce();
-    const [categoria, cuerpo] = modificar.mock.calls[0] as unknown as [
-      string,
-      Record<string, unknown>,
-    ];
-    expect(categoria).toBe('PERSONAL');
-    expect(Object.keys(cuerpo).sort()).toEqual([
-      'ciudadResidencia',
-      'codigoPostalResidencia',
-      'lineaResidencia',
-      'nombre',
-      'plataforma',
-      'sitio',
-      'telefono',
-    ]);
-    expect(cuerpo['telefono']).toBe('310 555 0198');
+    expect(validarDatosPerfil).toHaveBeenCalledOnce();
+    expect(guardarCambios).toHaveBeenCalledOnce();
+    const [cambios] = guardarCambios.mock.calls[0] as unknown as [CambiosPerfil];
+    expect(Object.keys(cambios)).toEqual(['datosPersonales']);
+    expect(cambios.datosPersonales).toMatchObject({
+      telefono: '310 555 0198',
+      correo: 'steven@correo.co',
+      sitio: 'cafedeboyaca',
+    });
     expect(el.querySelector('.aviso.exito')?.textContent).toContain('Cambios guardados');
   });
 
-  it('PERSONAL: un 422 con campo se muestra debajo de ese campo', async () => {
+  it('datos personales: los errores de la validación salen bajo su campo y no se guarda', async () => {
+    const guardarCambios = vi.fn();
     const { f, el } = editar(null, {
-      detalle: () => of(DETALLE),
-      modificar: () =>
-        throwError(() => ({
-          estado: 422,
-          codigo: 'VALIDACION',
-          mensaje: 'Teléfono inválido',
-          campo: 'telefono',
-        })),
+      validarDatosPerfil: () =>
+        of({
+          valido: false,
+          errores: ['telefono: Teléfono inválido', 'sitio: Ese sitio ya está en uso'],
+        }),
+      guardarCambios,
     });
     await asentar(f);
     guardar(el).click();
     await asentar(f);
     expect(el.querySelector('#telefono-error')?.textContent).toContain('Teléfono inválido');
+    expect(el.querySelector('#sitio-error')?.textContent).toContain('ya está en uso');
+    expect(guardarCambios).not.toHaveBeenCalled();
   });
 
-  it('PERSONAL: subdominio en uso (409) queda bajo el campo del sitio', async () => {
-    const { f, el } = editar(null, {
-      detalle: () => of(DETALLE),
-      modificar: () =>
-        throwError(() => ({ estado: 409, codigo: 'SUBDOMINIO_EN_USO', mensaje: 'Ya está en uso' })),
-    });
+  it('paquete y plan: manda solo idPaquete e idPlan y avisa que aplica al próximo corte', async () => {
+    const guardarCambios = vi.fn(() =>
+      op({ mensaje: 'Listo: el nuevo paquete y plan se aplican desde tu próximo corte.' }),
+    );
+    const validarDatosPerfil = vi.fn();
+    const { f, el } = editar('PAQUETE_PLAN', { guardarCambios, validarDatosPerfil });
     await asentar(f);
     guardar(el).click();
     await asentar(f);
-    expect(el.querySelector('#sitio-error')?.textContent).toContain('Ya está en uso');
-  });
-
-  it('PAQUETE_PLAN: manda idSuscripcion, idPaquete e idPlan, y avisa que aplica al próximo corte', async () => {
-    const modificar = vi.fn(() => of(undefined));
-    const { f, el } = editar('PAQUETE_PLAN', { detalle: () => of(DETALLE), modificar });
-    await asentar(f);
-    guardar(el).click();
-    await asentar(f);
-    expect(modificar).toHaveBeenCalledWith('PAQUETE_PLAN', {
-      idSuscripcion: 7,
-      idPaquete: 3,
-      idPlan: 4,
-    });
+    expect(guardarCambios).toHaveBeenCalledWith({ idPaquete: 3, idPlan: 4 });
+    expect(validarDatosPerfil).not.toHaveBeenCalled();
     expect(el.querySelector('.aviso.exito')?.textContent).toContain('próximo corte');
   });
 
-  it('PAGO: no envía con formulario inválido; con datos válidos manda el bloque de pago', async () => {
-    const modificar = vi.fn(() => of(undefined));
-    const { f, el } = editar('PAGO', { detalle: () => of(DETALLE), modificar });
+  it('pago: no envía con el formulario inválido; con datos válidos valida y manda solo datosPago', async () => {
+    const validarDatosPago = vi.fn(valida);
+    const guardarCambios = vi.fn(() => op());
+    const { f, el } = editar('PAGO', { validarDatosPago, guardarCambios });
     await asentar(f);
     guardar(el).click();
     await asentar(f);
-    expect(modificar).not.toHaveBeenCalled();
+    expect(guardarCambios).not.toHaveBeenCalled();
     expect(el.querySelector('#numeroTarjeta-error')?.textContent).toContain('obligatorio');
 
     escribir(el, 'numeroTarjeta', '4111111111111111');
@@ -297,27 +296,29 @@ describe('M-07 Modificar perfil', () => {
     await asentar(f);
     guardar(el).click();
     await asentar(f);
-    expect(modificar).toHaveBeenCalledWith('PAGO', {
-      lineaFacturacion: 'Calle 24 # 7-31',
-      ciudadFacturacion: 'Sogamoso',
-      codigoPostalFacturacion: '152210',
-      numeroTarjeta: '4111111111111111',
-      vencimiento: '2030-08-01',
-      codigoSeguridad: '123',
-      franquicia: 'VISA',
+    expect(validarDatosPago).toHaveBeenCalledOnce();
+    expect(guardarCambios).toHaveBeenCalledWith({
+      datosPago: {
+        lineaFacturacion: 'Calle 24 # 7-31',
+        ciudadFacturacion: 'Sogamoso',
+        codigoPostalFacturacion: '152210',
+        numeroTarjeta: '4111111111111111',
+        vencimiento: '2030-08-01',
+        codigoSeguridad: '123',
+        franquicia: 'VISA',
+      },
     });
   });
 
-  it('PAGO: tarjeta rechazada (422) queda bajo el número', async () => {
+  it('pago: tarjeta rechazada en la validación queda bajo el número', async () => {
+    const guardarCambios = vi.fn();
     const { f, el } = editar('PAGO', {
-      detalle: () => of(DETALLE),
-      modificar: () =>
-        throwError(() => ({
-          estado: 422,
-          codigo: 'VALIDACION',
-          mensaje: 'La tarjeta fue rechazada por el verificador.',
-          campo: 'numeroTarjeta',
-        })),
+      validarDatosPago: () =>
+        of({
+          valido: false,
+          errores: ['numeroTarjeta: La tarjeta fue rechazada por el verificador.'],
+        }),
+      guardarCambios,
     });
     await asentar(f);
     escribir(el, 'numeroTarjeta', '4111111111110002');
@@ -327,5 +328,16 @@ describe('M-07 Modificar perfil', () => {
     guardar(el).click();
     await asentar(f);
     expect(el.querySelector('#numeroTarjeta-error')?.textContent).toContain('rechazada');
+    expect(guardarCambios).not.toHaveBeenCalled();
+  });
+
+  it('exito=false de guardarCambios muestra el mensaje arriba del formulario', async () => {
+    const { f, el } = editar('PAQUETE_PLAN', {
+      guardarCambios: () => op({ exito: false, mensaje: 'No se pudo cambiar el plan.' }),
+    });
+    await asentar(f);
+    guardar(el).click();
+    await asentar(f);
+    expect(el.querySelector('.aviso.error')?.textContent).toContain('No se pudo cambiar el plan.');
   });
 });

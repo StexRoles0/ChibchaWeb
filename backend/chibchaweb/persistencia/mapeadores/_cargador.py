@@ -7,15 +7,22 @@ al mismo cliente, sitio o distribuidor, el dominio recibe el mismo objeto. Se co
 Profundidad del grafo (no se cargan grafos completos):
 - Cliente: direcciones, tarjeta (descifrada), cuenta, distribuidor reducido (sin referidos) y, si se pide,
   sus suscripciones con sitio, paquete, plan y pagos.
-- Distribuidor raíz: sus referidos como clientes sin suscripciones; las comisiones se cargan con
-  ``RepositorioComision``.
+- Distribuidor raíz: sus referidos como clientes sin suscripciones (con ellas si se va a liquidar, porque
+  ``Distribuidor.liquidar`` reúne los pagos de sus referidos); las comisiones se cargan con ``RepositorioComision``.
+
+El número de tarjeta se guarda cifrado con AES-256-GCM con la clave ``CLAVE_CIFRADO`` (D-08), no con el algoritmo
+activo del gestor de contingencia: ese puede cambiar en ejecución y las tarjetas ya guardadas deben seguir
+descifrándose.
 """
 
 from __future__ import annotations
 
+import base64
 from collections.abc import Iterable
+from functools import lru_cache
 from typing import cast
 
+from django.conf import settings
 from django.core.exceptions import ObjectDoesNotExist
 
 from chibchaweb.dominio.cuentas import (
@@ -30,9 +37,16 @@ from chibchaweb.dominio.cuentas import (
     Usuario,
 )
 from chibchaweb.dominio.errores import NoEncontradoError, ValidacionError
-from chibchaweb.dominio.facturacion import EstadoPago, Pago
-from chibchaweb.dominio.hospedaje import PaqueteHosting, PlanPago, Plataforma, SitioWeb, Suscripcion
-from chibchaweb.dominio.respaldo import AlgoritmoCifrado, GestorContingencia
+from chibchaweb.dominio.facturacion import CategoriaBasica, CategoriaPremium, EstadoPago, Pago
+from chibchaweb.dominio.hospedaje import (
+    EstadoSuscripcion,
+    PaqueteHosting,
+    PlanPago,
+    Plataforma,
+    SitioWeb,
+    Suscripcion,
+)
+from chibchaweb.dominio.respaldo import AlgoritmoCifrado, CifradoAES
 from chibchaweb.dominio.soporte import NivelServicio
 from chibchaweb.persistencia.modelos_orm import (
     ClienteOrm,
@@ -60,26 +74,35 @@ RELACIONES_CLIENTE = (
 
 
 # --------------------------------------------------------------------------------------------------
-# Cifrado del número de tarjeta (con los algoritmos del gestor de contingencia)
+# Cifrado del número de tarjeta (D-08) y categoría del distribuidor
 # --------------------------------------------------------------------------------------------------
 
-
-def _algoritmo(gestor: GestorContingencia, nombre: str) -> AlgoritmoCifrado:
-    for algoritmo in gestor.algoritmos:
-        if algoritmo.nombre() == nombre:
-            return algoritmo
-    raise ValidacionError("algoritmo", f"El algoritmo {nombre!r} no está disponible")
+_CATEGORIAS = {"BASICA": CategoriaBasica, "PREMIUM": CategoriaPremium}
+_COLUMNA_CATEGORIA = {"Básico": "BASICA", "Premium": "PREMIUM"}
 
 
-def cifrar_numero(gestor: GestorContingencia, numero: str) -> tuple[str, str]:
-    """Devuelve ``(algoritmo, base64(cifrado))`` con el algoritmo activo del gestor."""
-    algoritmo = _algoritmo(gestor, gestor.algoritmo_activo)
-    return algoritmo.nombre(), algoritmo.cifrar(numero)
+@lru_cache
+def cifrado_de_tarjetas() -> AlgoritmoCifrado:
+    """AES-256-GCM con ``settings.CLAVE_CIFRADO``."""
+    return CifradoAES(base64.b64decode(settings.CLAVE_CIFRADO))
 
 
-def descifrar_numero(gestor: GestorContingencia, algoritmo: str, cifrado: str) -> str:
-    """Descifra con el algoritmo que dice la fila."""
-    return _algoritmo(gestor, algoritmo).descifrar(cifrado)
+def cifrar_numero(numero: str) -> tuple[str, str]:
+    """Devuelve ``(algoritmo, base64(cifrado))`` para las columnas ``algoritmo_cifrado`` y ``numero_cifrado``."""
+    cifrado = cifrado_de_tarjetas()
+    return cifrado.nombre(), cifrado.cifrar(numero)
+
+
+def descifrar_numero(algoritmo: str, cifrado: str) -> str:
+    cifrador = cifrado_de_tarjetas()
+    if algoritmo != cifrador.nombre():
+        raise ValidacionError("algoritmo", f"El algoritmo {algoritmo!r} de la tarjeta no está disponible")
+    return cifrador.descifrar(cifrado)
+
+
+def categoria_a_columna(categoria) -> str:
+    """Nombre de la estrategia vigente -> valor de ``distribuidor.categoria``."""
+    return _COLUMNA_CATEGORIA[categoria.nombre()]
 
 
 # --------------------------------------------------------------------------------------------------
@@ -88,8 +111,7 @@ def descifrar_numero(gestor: GestorContingencia, algoritmo: str, cifrado: str) -
 
 
 class Cargador:
-    def __init__(self, gestor: GestorContingencia | None = None):
-        self._gestor = gestor  # solo hace falta para descifrar tarjetas (clientes)
+    def __init__(self):
         self._franquicias: dict[int, Franquicia] = {}
         self._roles: dict[int, Rol] = {}
         self._paquetes: dict[int, PaqueteHosting] = {}
@@ -142,9 +164,7 @@ class Cargador:
 
     def sitio(self, fila: SitioWebOrm) -> SitioWeb:
         if fila.id not in self._sitios:
-            self._sitios[fila.id] = SitioWeb(
-                fila.subdominio, Plataforma(fila.plataforma), id=fila.id, dominio_propio=fila.dominio_propio
-            )
+            self._sitios[fila.id] = SitioWeb(fila.subdominio, Plataforma(fila.plataforma), id=fila.id)
         return self._sitios[fila.id]
 
     @staticmethod
@@ -166,6 +186,9 @@ class Cargador:
                 activo=u.activo,
                 fecha_registro=u.fecha_registro,
                 fecha_modificacion=u.fecha_modificacion,
+                intentos_liquidacion=fila.intentos_liquidacion,
+                categoria=_CATEGORIAS[fila.categoria](),
+                fecha_proxima_liquidacion=fila.fecha_proxima_liquidacion,
             )
         return self._distribuidores[fila.pk]
 
@@ -173,7 +196,9 @@ class Cargador:
         """Usa un distribuidor ya construido (el que pasó el servicio) como la identidad de ese id."""
         self._distribuidores[distribuidor.id] = distribuidor
 
-    def distribuidores(self, filas: Iterable[DistribuidorOrm], con_referidos: bool = True) -> list[Distribuidor]:
+    def distribuidores(
+        self, filas: Iterable[DistribuidorOrm], con_referidos: bool = True, con_suscripciones: bool = False
+    ) -> list[Distribuidor]:
         resultado = [self.distribuidor(f) for f in filas]
         if con_referidos and resultado:
             referidos = (
@@ -181,7 +206,7 @@ class Cargador:
                 .select_related(*RELACIONES_CLIENTE)
                 .order_by("usuario_id")
             )
-            for cliente in self.clientes(referidos, con_suscripciones=False):
+            for cliente in self.clientes(referidos, con_suscripciones=con_suscripciones):
                 cliente.distribuidor.agregar_referido(cliente)
         return resultado
 
@@ -214,12 +239,10 @@ class Cargador:
         return resultado
 
     def _cliente(self, fila: ClienteOrm) -> Cliente:
-        if self._gestor is None:
-            raise ValidacionError("gestor", "Se necesita el gestor para descifrar la tarjeta del cliente")
         u = fila.usuario
         t = fila.medio_pago.tarjeta
         tarjeta = TarjetaCredito(
-            descifrar_numero(self._gestor, t.algoritmo_cifrado, t.numero_cifrado),
+            descifrar_numero(t.algoritmo_cifrado, t.numero_cifrado),
             t.vencimiento,
             self.franquicia(t.franquicia),
             id=fila.medio_pago_id,
@@ -275,7 +298,9 @@ class Cargador:
                 f.fecha_inicio,
                 id=f.id,
                 fecha_corte=f.fecha_corte,
-                activa=f.activa,
+                estado=EstadoSuscripcion(f.estado),
+                intentos_fallidos=f.intentos_fallidos,
+                fecha_proximo_intento=f.fecha_proximo_intento,
             )
             titular.agregar_suscripcion(s)
             nuevas[f.id] = s

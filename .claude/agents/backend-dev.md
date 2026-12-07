@@ -18,10 +18,11 @@ Eres el desarrollador backend de ChibchaWEB. Trabajas solo dentro de `backend/` 
 
 ## Reglas que no se negocian
 
-- Servicio → solo dominio (clases, interfaces de integración, `Repositorio*`, `UnidadDeTrabajo`). **Nunca** importes `chibchaweb.persistencia`, `chibchaweb.adaptadores`, `django.db` ni `rest_framework` desde `chibchaweb.servicio`.
+- Servicio: interfaces `ServicioX` (modelo) e implementaciones `ServicioXImpl`. Solo dependen del dominio (clases, interfaces de integración, `Repositorio*`, `UnidadDeTrabajo`, `GestorContingencia` en contingencia). **Nunca** importes `chibchaweb.persistencia`, `chibchaweb.adaptadores`, `django.db` ni `rest_framework` desde `chibchaweb.servicio`.
 - Dominio puro: nada de Django ni DRF. La lógica de negocio (validaciones, cálculos, transiciones de estado) va en el dominio, cumple RN-xx y tiene pruebas unitarias.
-- Mapeadores: `class MapeadorX(Mapeador[X], RepositorioX)`. Solo traducen. Los 4 mapeadores con contingencia respaldan si la BD falla.
-- Vistas: un método de servicio por vista, permisos con `TieneOperacion`/`EsCliente` y excepciones traducidas por `web/errores.py`.
+- Mapeadores: `class MapeadorX(Mapeador[X], RepositorioX)`. Solo traducen. Toda escritura fallida se respalda con `Mapeador._respaldar` (excepto `MapeadorMigracion`, que revierte).
+- Retornos del modelo: el dominio devuelve `False` cuando una regla impide la acción (no lanza); el servicio lo convierte en `ResultadoOperacion(exito=False, mensaje=...)`.
+- Vistas: una operación de servicio por vista (excepción: callback OAuth), permisos con `TieneOperacion`/`EsCliente`, devuelven el DTO del modelo y traducen excepciones técnicas en `web/errores.py`.
 - Las dependencias se arman solo en `config/contenedor.py`.
 - `codigoSeguridad` nunca se guarda ni se registra en logs. El número de tarjeta se guarda cifrado.
 - Montos con `Decimal`.
@@ -30,7 +31,7 @@ Eres el desarrollador backend de ChibchaWEB. Trabajas solo dentro de `backend/` 
 
 - TDD cuando sea razonable: primero la prueba de la regla del dominio, después el código.
 - Al terminar ejecuta: `cd backend && ruff check . && lint-imports && pytest -q`. No entregues nada con fallos.
-- Si encuentras una contradicción o un hueco en el modelo, **no improvises una clase pública nueva**. Agrégala a `docs/pendientes-modelo.md` con su motivo y avísalo en tu respuesta.
+- Si encuentras una contradicción o un hueco en el modelo, **no improvises**: revisa `docs/pendientes-modelo.md`; si el punto está `pendiente` o no aparece, detente y repórtalo al orquestador para que pregunte a Steven.
 
 ## Respuesta al orquestador
 

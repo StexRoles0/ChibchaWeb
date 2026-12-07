@@ -1,10 +1,11 @@
-"""Ayudas de la capa web: transacción por petición (D-10), sesión del usuario y flujo OAuth (arquitectura §7)."""
+"""Ayudas de la capa web: transacción por petición (D-11), sesión del usuario, bloqueo de acceso y flujo OAuth."""
 
 from __future__ import annotations
 
 import functools
 import hmac
 import secrets
+import time
 from dataclasses import asdict, dataclass
 from typing import Any
 from urllib.parse import urlencode
@@ -12,24 +13,26 @@ from urllib.parse import urlencode
 from django.conf import settings
 from django.db import InterfaceError, OperationalError
 
-from chibchaweb.servicio.dto import ResultadoAccesoDTO
+from chibchaweb.servicio.dto import DatosCuenta
 from chibchaweb.servicio.errores import AutorizacionFallidaError
 from chibchaweb.transaccion import transaccion
+from chibchaweb.web.errores import AccesoBloqueado
 
 # Claves de la sesión de Django
 CLAVE_ID = "id_usuario"
 CLAVE_PENDIENTE = "identidad_pendiente"
 CLAVE_ESTADO = "oauth_state"
-_CLAVES_SESION = ("id_usuario", "tipo_usuario", "rol", "operaciones", "nombre", "correo")
+CLAVE_INTENTOS = "intentos_fallidos"
+CLAVE_BLOQUEO = "bloqueado_hasta"
+INTENTOS_PERMITIDOS = 3  # RN-04
+MINUTOS_DE_BLOQUEO = 15
 
 
 def transaccional(funcion):
     """Envuelve el método de la vista en una transacción (``transaction.atomic()`` con cuenta de escrituras, D-33).
 
-    Con la BD caída (RT04, D-30) cerrar la transacción también falla: Django intenta reconectar al salir del bloque y
-    esa ``OperationalError`` taparía la excepción que de verdad importa, la ``ContingenciaActivaError`` que lanzó el
-    mapeador cuando ya había respaldado el evento. Por eso, si el cierre falla por la conexión, se vuelve a lanzar la
-    excepción original de la vista (si no hubo, la propia falla de la BD, que el manejador traduce a 503).
+    Con la BD caída (RT04, D-30) cerrar la transacción también falla y esa ``OperationalError`` taparía la excepción
+    que de verdad importa; si el cierre falla por la conexión se vuelve a lanzar la excepción original de la vista.
     """
 
     @functools.wraps(funcion)
@@ -72,72 +75,74 @@ def sesion_usuario(request) -> SesionUsuario:
     return request.user
 
 
-def valor_de_campo(detalle, clave: str) -> str:
-    """Valor de ``"clave: valor"`` en los ``campos`` de un ``DetalleDTO``."""
-    prefijo = f"{clave}: "
-    return next(c[len(prefijo) :] for c in detalle.campos if c.startswith(prefijo))
+def a_json(dto: Any) -> dict[str, Any]:
+    """DTO -> diccionario para JSON: sin los opcionales nulos (``[0..1]``) en ningún nivel."""
+
+    def limpiar(valor: Any) -> Any:
+        if isinstance(valor, dict):
+            return {k: limpiar(v) for k, v in valor.items() if v is not None}
+        if isinstance(valor, list | tuple):
+            return [limpiar(v) for v in valor]
+        return valor
+
+    return limpiar(asdict(dto))
 
 
-def abrir_sesion(request, resultado: ResultadoAccesoDTO) -> None:
+# --- Sesión ----------------------------------------------------------------------------------------
+def abrir_sesion(request, id_usuario: int, tipo_usuario: str, rol: str | None, operaciones, nombre: str, correo: str):
     """Guarda al usuario en la sesión (rota la clave para evitar fijación) y descarta la identidad pendiente."""
     request.session.cycle_key()
-    for clave in (CLAVE_PENDIENTE, CLAVE_ESTADO):
+    for clave in (CLAVE_PENDIENTE, CLAVE_ESTADO, CLAVE_INTENTOS, CLAVE_BLOQUEO):
         request.session.pop(clave, None)
     request.session.update(
         {
-            "id_usuario": resultado.id_usuario,
-            "tipo_usuario": resultado.tipo_usuario,
-            "rol": resultado.rol,
-            "operaciones": list(resultado.operaciones),
-            "nombre": resultado.nombre,
-            "correo": resultado.correo,
+            CLAVE_ID: id_usuario,
+            "tipo_usuario": tipo_usuario,
+            "rol": rol,
+            "operaciones": list(operaciones),
+            "nombre": nombre,
+            "correo": correo,
         }
     )
 
 
-def guardar_identidad_pendiente(request, resultado: ResultadoAccesoDTO) -> None:
-    """Visitante sin registrar: la identidad verificada queda en la sesión, nunca en el JSON (P-07)."""
+def guardar_identidad_pendiente(request, cuenta: DatosCuenta) -> None:
+    """Visitante sin registrar: la identidad verificada queda en la sesión (D-04)."""
     request.session.cycle_key()
     request.session.pop(CLAVE_ESTADO, None)
     request.session[CLAVE_PENDIENTE] = {
-        "identificador_externo": resultado.identificador_externo,
-        "nombre": resultado.nombre,
-        "correo": resultado.correo,
+        "identificador_externo": cuenta.identificador_externo,
+        "nombre": cuenta.nombre,
+        "correo": cuenta.correo,
     }
 
 
-def identidad_pendiente(request) -> dict[str, str]:
-    return request.session[CLAVE_PENDIENTE]
+def identidad_pendiente(request) -> DatosCuenta:
+    return DatosCuenta(**request.session[CLAVE_PENDIENTE])
 
 
 def cerrar_sesion(request) -> None:
     request.session.flush()
 
 
-def resultado_de_sesion(sesion: SesionUsuario) -> ResultadoAccesoDTO:
-    return ResultadoAccesoDTO(
-        registrado=True,
-        id_usuario=sesion.id_usuario,
-        nombre=sesion.nombre,
-        correo=sesion.correo,
-        tipo_usuario=sesion.tipo_usuario,
-        rol=sesion.rol,
-        operaciones=sesion.operaciones,
-    )
+# --- Bloqueo de acceso (RN-04, M-13): tres intentos fallidos en la misma sesión ------------------------
+def exigir_acceso_libre(request) -> None:
+    hasta = request.session.get(CLAVE_BLOQUEO)
+    if hasta is None:
+        return
+    if time.time() < hasta:
+        raise AccesoBloqueado("Acceso bloqueado por tres intentos fallidos; intente de nuevo en unos minutos")
+    request.session.pop(CLAVE_BLOQUEO, None)
+    request.session.pop(CLAVE_INTENTOS, None)
 
 
-def resultado_de_registro(id_cliente: int, nombre: str, correo: str) -> ResultadoAccesoDTO:
-    """Respuesta de ``POST /auth/registro``: el cliente recién creado ya está registrado y no tiene rol."""
-    return ResultadoAccesoDTO(
-        registrado=True, id_usuario=id_cliente, nombre=nombre, correo=correo, tipo_usuario="CLIENTE"
-    )
-
-
-def a_diccionario(resultado: ResultadoAccesoDTO) -> dict[str, Any]:
-    """JSON del ``ResultadoAccesoDTO``: sin ``identificadorExterno`` (P-07) y sin los opcionales nulos."""
-    datos = asdict(resultado)
-    datos.pop("identificador_externo")
-    return {k: v for k, v in datos.items() if v is not None}
+def registrar_intento_fallido(request) -> None:
+    """Suma un intento; al tercero bloquea la sesión 15 minutos y responde 403 ``ACCESO_BLOQUEADO``."""
+    intentos = request.session.get(CLAVE_INTENTOS, 0) + 1
+    request.session[CLAVE_INTENTOS] = intentos
+    if intentos >= INTENTOS_PERMITIDOS:
+        request.session[CLAVE_BLOQUEO] = time.time() + MINUTOS_DE_BLOQUEO * 60
+        raise AccesoBloqueado("Acceso bloqueado por tres intentos fallidos; intente de nuevo en 15 minutos")
 
 
 # --- OAuth ---------------------------------------------------------------------------------------
@@ -156,7 +161,7 @@ def consumir_estado(request, recibido: str) -> None:
 
 
 def url_de_autorizacion(estado: str, correo: str | None) -> str:
-    """URL a la que va el navegador. Sin PKCE: el intercambio lo hace un cliente confidencial (P-19b)."""
+    """URL a la que va el navegador. Sin PKCE: el intercambio lo hace un cliente confidencial."""
     if settings.SIMULAR_EXTERNOS:
         return "/auth/callback?" + urlencode({"code": f"dev:{correo}", "state": estado}, safe=":@")
     parametros = {

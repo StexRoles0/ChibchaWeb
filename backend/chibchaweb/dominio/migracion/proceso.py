@@ -22,7 +22,7 @@ if TYPE_CHECKING:
 
 
 class EstadoMigracion(enum.Enum):
-    """Estados del proceso de migración (RN-25)."""
+    """Estados del proceso de migración (RN-32)."""
 
     CREADA = "CREADA"
     SIMULADA = "SIMULADA"
@@ -105,7 +105,7 @@ class ProcesoMigracion:
     def __init__(
         self,
         ejecutor: Empleado,
-        creadores: list[CreadorRegistroLegado],
+        creador: CreadorRegistroLegado,
         id: int | None = None,
         fecha_inicio: datetime | None = None,
         fecha_fin: datetime | None = None,
@@ -114,11 +114,8 @@ class ProcesoMigracion:
     ):
         if ejecutor is None:
             raise ValidacionError("ejecutor", "El proceso necesita un ejecutor")
-        if not creadores:
-            raise ValidacionError("creadores", "Se necesita al menos un creador de registros")
-        tipos = [c.tipo() for c in creadores]
-        if len(set(tipos)) != len(tipos):
-            raise ValidacionError("creadores", "Hay dos creadores para el mismo tipo de registro")
+        if creador is None:
+            raise ValidacionError("creador", "Se necesita el creador de registros legados")
         if not isinstance(estado, EstadoMigracion):
             raise ValidacionError("estado", "Estado de migración inválido")
         self._id = id
@@ -128,7 +125,7 @@ class ProcesoMigracion:
         self._ejecutor = ejecutor
         self._registros: list[RegistroLegado] = []
         self._log: list[EntradaLog] = list(log or [])
-        self._creadores: list[CreadorRegistroLegado] = list(creadores)
+        self._creador = creador
 
     @property
     def fecha_inicio(self) -> datetime:
@@ -155,12 +152,13 @@ class ProcesoMigracion:
         return tuple(self._log)
 
     @property
-    def creadores(self) -> tuple[CreadorRegistroLegado, ...]:
-        return tuple(self._creadores)
+    def creador(self) -> CreadorRegistroLegado:
+        return self._creador
 
     def simular(self, fuente: FuenteLegada) -> None:
-        """RN-26: crea y valida cada registro, y escribe INFO o ERROR en el log sin escribir datos."""
-        self._exigir_estado(EstadoMigracion.CREADA)
+        """RN-33: crea y valida cada registro, y escribe INFO o ERROR en el log sin escribir datos de negocio."""
+        if self._estado is not EstadoMigracion.CREADA:
+            raise EstadoInvalidoError(f"Solo se simula un proceso CREADO, no uno {self._estado.value}")
         desconocidos = self._leer(fuente)
         for registro in self._registros:
             tipo = self._tipo_de(registro)
@@ -177,36 +175,45 @@ class ProcesoMigracion:
     def agregar_entrada(self, entrada: EntradaLog) -> None:
         self._log.append(entrada)
 
+    def agregar_registro(self, registro: RegistroLegado) -> None:
+        """Añade un registro leído del sistema legado (no se persiste)."""
+        self._registros.append(registro)
+
     def cantidad_validos(self) -> int:
         return sum(1 for r in self._registros if r.valido)
 
     def cantidad_invalidos(self) -> int:
         return sum(1 for r in self._registros if not r.valido)
 
-    def aprobar(self) -> None:
-        self._exigir_estado(EstadoMigracion.SIMULADA)
-        self._estado = EstadoMigracion.APROBADA
+    def registros_validos(self) -> tuple[RegistroLegado, ...]:
+        """Los registros que pasaron la validación, en el orden en que se leyeron."""
+        return tuple(r for r in self._registros if r.valido)
 
-    def cancelar(self) -> None:
-        self._exigir_estado(EstadoMigracion.CREADA, EstadoMigracion.SIMULADA)
-        self._estado = EstadoMigracion.CANCELADA
-        self._fecha_fin = ahora()
+    def entradas(self) -> tuple[EntradaLog, ...]:
+        """Las entradas del log en orden."""
+        return tuple(self._log)
+
+    def aprobar(self) -> bool:
+        """Pasa a APROBADA; ``False`` si no está SIMULADA (RN-32)."""
+        return self._transicion((EstadoMigracion.SIMULADA,), EstadoMigracion.APROBADA)
+
+    def cancelar(self) -> bool:
+        """Pasa a CANCELADA; ``False`` si ya se ejecutó (solo desde CREADA o SIMULADA, RN-32)."""
+        return self._transicion((EstadoMigracion.CREADA, EstadoMigracion.SIMULADA), EstadoMigracion.CANCELADA, True)
 
     def puede_ejecutarse(self) -> bool:
         return self._estado is EstadoMigracion.APROBADA
 
-    def marcar_ejecutado(self) -> None:
-        self._exigir_estado(EstadoMigracion.APROBADA)
-        self._estado = EstadoMigracion.EJECUTADA
-        self._fecha_fin = ahora()
+    def marcar_ejecutado(self) -> bool:
+        """Pasa a EJECUTADA y registra la fecha de fin; ``False`` si no está APROBADA."""
+        return self._transicion((EstadoMigracion.APROBADA,), EstadoMigracion.EJECUTADA, True)
 
-    def marcar_revertido(self) -> None:
-        self._exigir_estado(EstadoMigracion.APROBADA)
-        self._estado = EstadoMigracion.REVERTIDA
-        self._fecha_fin = ahora()
+    def marcar_revertido(self) -> bool:
+        """Pasa a REVERTIDA y registra la fecha de fin; ``False`` si no está APROBADA."""
+        return self._transicion((EstadoMigracion.APROBADA,), EstadoMigracion.REVERTIDA, True)
 
     def preparar_ejecucion(self, fuente: FuenteLegada) -> None:
-        """RN-27: vuelve a leer sin escribir en el log y exige los mismos válidos que la simulación."""
+        """RN-34: vuelve a leer sin escribir en el log y exige los mismos válidos que la simulación."""
         if not self.puede_ejecutarse():
             raise EstadoInvalidoError("El proceso debe estar APROBADO para ejecutarse")
         self._leer(fuente)
@@ -215,26 +222,30 @@ class ProcesoMigracion:
             raise ReglaNegocioError("La fuente cambió desde la simulación")
 
     # --- auxiliares ---------------------------------------------------------------------------
-    def _exigir_estado(self, *permitidos: EstadoMigracion) -> None:
-        """RN-25: cualquier transición no permitida lanza EstadoInvalidoError."""
-        if self._estado not in permitidos:
-            raise EstadoInvalidoError(f"Transición no permitida desde {self._estado.value}")
+    def _transicion(self, desde: tuple[EstadoMigracion, ...], hacia: EstadoMigracion, termina: bool = False) -> bool:
+        if self._estado not in desde:
+            return False
+        self._estado = hacia
+        if termina:
+            self._fecha_fin = ahora()
+        return True
 
-    def _tipo_de(self, registro: RegistroLegado) -> str | None:
+    @staticmethod
+    def _tipo_de(registro: RegistroLegado) -> str | None:
         return {ClienteLegado: "CLIENTE", HostingLegado: "HOSTING", PagoLegado: "PAGO"}.get(type(registro))
 
     def _leer(self, fuente: FuenteLegada) -> list[str]:
-        """Crea los registros con el creador de su tipo y verifica las referencias entre ellos."""
-        por_tipo = {c.tipo(): c for c in self._creadores}
+        """Crea los registros con el creador (Factory Method) y verifica las referencias entre ellos."""
         self._registros = []
         desconocidos: list[str] = []
         for linea in fuente.leer_registros():
             tipo, separador, datos = (linea or "").partition("|")
-            creador = por_tipo.get(tipo.strip().upper())
-            if not separador or creador is None:
+            if not separador or tipo.strip().upper() not in CreadorRegistroLegado.TIPOS:
                 desconocidos.append(linea or "")
                 continue
-            self._registros.append(creador.procesar(datos))
+            registro = self._creador.crear_registro(tipo.strip().upper(), datos)
+            registro.validar()
+            self.agregar_registro(registro)
         self._verificar_referencias()
         return desconocidos
 

@@ -3,21 +3,28 @@ import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angula
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { DistribuidoresApi } from '../../core/api/distribuidores.api';
-import { DistribuidorDTO, EmpleadoDTO } from '../../core/api/dto';
+import { DatosDistribuidor, DatosEmpleado, ResultadoOperacion } from '../../core/api/dto';
 import { EmpleadosApi } from '../../core/api/empleados.api';
 import { ErrorApi } from '../../core/errores';
+import {
+  camposDeDetalle,
+  ERROR_GENERAL,
+  erroresPorCampo,
+  filasDe,
+  mensajeConsulta,
+} from '../../core/resultados';
 import { Campo, OpcionCampo } from '../../shared/campo';
-import { campoDelError, ErroresCampo } from '../../shared/errores-formulario';
-import { camposDeDetalle } from '../../shared/formato';
+import { ErroresCampo } from '../../shared/errores-formulario';
 import { noVacio, telefono } from '../../shared/formularios/validadores';
-import { apiDeTipo, configDeRuta } from './personal';
+import { configDeRuta, servicioDeTipo } from './personal';
 
 const requerido = [Validators.required, noVacio];
 
 /**
  * M-13 · Formulario de empleado / distribuidor, reutilizable (CU-EMP-02/03, CU-DIS-02/03).
  * Sin `:id` crea (`POST`); con `:id` carga el detalle y modifica (`PUT`).
- * Los errores 422 y 409 (`campo`) salen bajo el campo; los demás, en el aviso sobre los botones.
+ * Primero `validarX` (los errores salen bajo su campo) y luego `crearX` / `modificarX`; una regla
+ * incumplida llega como `exito=false` y su `mensaje` se muestra sobre los botones.
  */
 @Component({
   selector: 'app-formulario-personal',
@@ -84,13 +91,13 @@ const requerido = [Validators.required, noVacio];
             />
             @if (config.tipo === 'empleado') {
               <app-campo
-                nombre="idRol"
+                nombre="idCargo"
                 etiqueta="Cargo"
                 tipo="select"
                 opcionVacia="Selecciona un cargo"
                 [opciones]="roles()"
-                [control]="form.controls.idRol"
-                [errorServidor]="errores.de('idRol')"
+                [control]="form.controls.idCargo"
+                [errorServidor]="errores.de('idCargo')"
               />
             }
           </div>
@@ -141,7 +148,7 @@ export class FormularioPersonal implements OnInit {
   protected readonly config = configDeRuta();
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
-  private readonly api = apiDeTipo(this.config.tipo);
+  private readonly servicio = servicioDeTipo(this.config);
   private readonly empleadosApi = inject(EmpleadosApi);
   private readonly distribuidoresApi = inject(DistribuidoresApi);
 
@@ -156,7 +163,7 @@ export class FormularioPersonal implements OnInit {
       validators: [...requerido, Validators.email],
     }),
     telefono: new FormControl('', { nonNullable: true, validators: [...requerido, telefono] }),
-    idRol: new FormControl('', {
+    idCargo: new FormControl('', {
       nonNullable: true,
       validators: this.config.tipo === 'empleado' ? requerido : [],
     }),
@@ -176,17 +183,30 @@ export class FormularioPersonal implements OnInit {
   async ngOnInit(): Promise<void> {
     try {
       if (this.config.tipo === 'empleado') {
-        const roles = await firstValueFrom(this.empleadosApi.roles());
-        this.roles.set(roles.map((r) => ({ valor: String(r.id), etiqueta: r.titulo })));
+        const r = await firstValueFrom(this.empleadosApi.consultarRoles());
+        if (!r.exito)
+          throw {
+            estado: 200,
+            codigo: 'ERROR',
+            mensaje: mensajeConsulta(r, 'No se pudieron cargar los cargos.'),
+          } satisfies ErrorApi;
+        this.roles.set(filasDe(r).map(([id, nombre]) => ({ valor: id, etiqueta: nombre })));
       }
       if (this.editando) {
-        const c = camposDeDetalle(await firstValueFrom(this.api.detalle(Number(this.id))));
+        const r = await this.servicio.detalle(Number(this.id));
+        if (!r.exito)
+          throw {
+            estado: 200,
+            codigo: 'ERROR',
+            mensaje: mensajeConsulta(r, 'El detalle no pudo obtenerse.'),
+          } satisfies ErrorApi;
+        const c = camposDeDetalle(r.detalleRegistro);
         this.form.patchValue({
           nombre: c['nombre'] ?? '',
           documento: c['documento'] ?? '',
           correo: c['correo'] ?? '',
           telefono: c['telefono'] ?? '',
-          idRol: c['idRol'] ?? '',
+          idCargo: c['idCargo'] ?? '',
         });
         this.form.markAsPristine();
       }
@@ -210,54 +230,61 @@ export class FormularioPersonal implements OnInit {
     this.guardando.set(true);
     try {
       const v = this.form.getRawValue();
-      const base: DistribuidorDTO = {
+      const base: DatosDistribuidor = {
         nombre: v.nombre.trim(),
         documento: v.documento.trim(),
         correo: v.correo.trim(),
         telefono: v.telefono.trim(),
       };
-      const destino = await this.enviar(base, Number(v.idRol));
-      await this.router.navigate([this.config.ruta, destino.id], {
-        state: { aviso: destino.aviso },
+      const datosEmpleado: DatosEmpleado = { ...base, idCargo: Number(v.idCargo) };
+
+      const validacion = await firstValueFrom(
+        this.config.tipo === 'empleado'
+          ? this.empleadosApi.validarEmpleado(datosEmpleado)
+          : this.distribuidoresApi.validarDistribuidor(base),
+      );
+      if (!validacion.valido) {
+        const e = erroresPorCampo(validacion.errores);
+        this.errores.fijarTodos(e);
+        this.errorGeneral.set(e[ERROR_GENERAL] ?? null);
+        return;
+      }
+
+      const r = await this.enviar(base, datosEmpleado);
+      if (!r.exito) {
+        this.errorGeneral.set(r.mensaje);
+        return;
+      }
+      // enContingencia: la escritura quedó respaldada y no hay registro que mostrar todavía.
+      if (r.enContingencia) {
+        await this.router.navigate([this.config.ruta], { state: { aviso: r.mensaje } });
+        return;
+      }
+      const id = this.editando ? Number(this.id) : r.idGenerado;
+      await this.router.navigate(id === undefined ? [this.config.ruta] : [this.config.ruta, id], {
+        state: { aviso: r.mensaje },
       });
     } catch (e) {
-      this.mostrarError(e as ErrorApi);
+      const err = e as ErrorApi;
+      if (err.estado === 404) this.noEncontrado.set(true);
+      else this.errorGeneral.set(err.mensaje);
     } finally {
       this.guardando.set(false);
     }
   }
 
-  private async enviar(
-    base: DistribuidorDTO,
-    idRol: number,
-  ): Promise<{ id: number; aviso: string }> {
+  private enviar(base: DatosDistribuidor, empleado: DatosEmpleado): Promise<ResultadoOperacion> {
     if (this.config.tipo === 'empleado') {
-      const datos: EmpleadoDTO = { ...base, idRol };
-      if (this.editando) {
-        await firstValueFrom(this.empleadosApi.modificar(Number(this.id), datos));
-        return { id: Number(this.id), aviso: 'Los cambios del empleado se guardaron.' };
-      }
-      const r = await firstValueFrom(this.empleadosApi.crear(datos));
-      return { id: r.id, aviso: 'Empleado creado.' };
+      return firstValueFrom(
+        this.editando
+          ? this.empleadosApi.modificarEmpleado(Number(this.id), empleado)
+          : this.empleadosApi.crearEmpleado(empleado),
+      );
     }
-    if (this.editando) {
-      await firstValueFrom(this.distribuidoresApi.modificar(Number(this.id), base));
-      return { id: Number(this.id), aviso: 'Los cambios del distribuidor se guardaron.' };
-    }
-    const r = await firstValueFrom(this.distribuidoresApi.crear(base));
-    return { id: r.id, aviso: `Distribuidor creado. Código asignado: ${r.codigo}.` };
-  }
-
-  private mostrarError(e: ErrorApi): void {
-    const campo = campoDelError(e);
-    if (campo && campo in this.form.controls) {
-      this.errores.fijar(campo, e.mensaje);
-      return;
-    }
-    if (e.estado === 404) {
-      this.noEncontrado.set(true);
-      return;
-    }
-    this.errorGeneral.set(e.mensaje);
+    return firstValueFrom(
+      this.editando
+        ? this.distribuidoresApi.modificarDistribuidor(Number(this.id), base)
+        : this.distribuidoresApi.crearDistribuidor(base),
+    );
   }
 }

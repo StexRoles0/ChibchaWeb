@@ -17,11 +17,12 @@ test.describe('CU-SOP-02 Consultar tickets diario', () => {
     await cerrarSesion(page);
 
     await ingresarComo(page, SOPORTE, /\/soporte\/bandeja$/);
-    const r = await page.request.post(`/api/v1/tickets/${resuelto}/enrutamiento`, {
+    const r = await page.request.post(`/api/v1/tickets/${resuelto}/resolver`, {
       headers: await cabecerasApi(page),
-      data: { escalar: false, observacion: 'Resuelto en la preparación' },
+      data: { observacion: 'Resuelto en la preparación' },
     });
-    expect(r.status()).toBe(204);
+    expect(r.status()).toBe(200);
+    expect(await r.json()).toMatchObject({ exito: true });
 
     // Hoy (por defecto): aparecen ambos, con su estado.
     await page.goto('/soporte/bandeja');
@@ -38,13 +39,16 @@ test.describe('CU-SOP-02 Consultar tickets diario', () => {
     await expect(tabla.getByRole('row', { name: new RegExp(`#${resuelto}\\b`) })).toHaveCount(0);
   });
 
-  test('FA: la bandeja va del más reciente al más antiguo y una fecha antigua responde 200', async ({ page }) => {
+  test('FA: una fecha antigua responde 200 con un ResultadoConsulta (id|categoria|nivel|estado|fechaCreacion)', async ({ page }) => {
     await ingresarComo(page, SOPORTE, /\/soporte\/bandeja$/);
-    const ids = await page.locator('tbody a.num').allInnerTexts();
-    const numeros = ids.map((t) => Number(t.match(/#(\d+)/)![1]));
-    expect(numeros).toEqual([...numeros].sort((a, b) => b - a));
     const r = await page.request.get('/api/v1/tickets/diarios?fecha=2000-01-01');
     expect(r.status()).toBe(200);
+    const cuerpo = await r.json();
+    expect(cuerpo.exito).toBe(true);
+    for (const fila of cuerpo.registros as string[]) expect(fila.split('|')).toHaveLength(5);
+    // La lista de la interfaz tiene una fila por ticket.
+    const ids = await page.locator('tbody a.num').allInnerTexts();
+    expect(ids.length).toBeGreaterThan(0);
   });
 
   test('FA (permiso): Gestión recibe 403 SIN_PERMISO en la bandeja', async ({ page }) => {

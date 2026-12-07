@@ -1,45 +1,42 @@
 """Composition root (D-02): único lugar que conoce todas las capas.
 
 Construye el gestor de contingencia (uno por proceso), los mapeadores, los adaptadores (reales o simulados según
-``SIMULAR_EXTERNOS``) y la unidad de trabajo. Los 11 ``Servicio*`` se arman en ``contenedor()`` con esas dependencias.
+``SIMULAR_EXTERNOS``) y la unidad de trabajo, y con ellos arma los 11 ``ServicioXImpl``.
 """
 
 from __future__ import annotations
 
 import base64
-from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 
 import httpx
 from django.conf import settings
 
+from chibchaweb.adaptadores.correo import AdaptadorCorreo
 from chibchaweb.adaptadores.legado import AdaptadorSistemaLegado
 from chibchaweb.adaptadores.oauth import AdaptadorOAuth
 from chibchaweb.adaptadores.pagos import AdaptadorProcesadorPagos, AdaptadorValidadorTarjeta
 from chibchaweb.adaptadores.registrador import AdaptadorRegistradorDominio
 from chibchaweb.adaptadores.simulados import (
     FuenteLegadaSimulada,
+    NotificadorConsola,
     PasarelaPagoSimulada,
     ProveedorAutenticacionSimulado,
     RegistradorDominioSimulado,
     ValidadorMedioPagoSimulado,
 )
 from chibchaweb.dominio.dominios_web import ConstructorXML
-from chibchaweb.dominio.facturacion import CategoriaBasica, CategoriaPremium
+from chibchaweb.dominio.errores import ValidacionError
 from chibchaweb.dominio.integraciones import (
     FuenteLegada,
+    Notificador,
     PasarelaPago,
     ProveedorAutenticacion,
     RegistradorDominio,
     ValidadorMedioPago,
 )
-from chibchaweb.dominio.migracion import (
-    CreadorClienteLegado,
-    CreadorHostingLegado,
-    CreadorPagoLegado,
-    CreadorRegistroLegado,
-)
+from chibchaweb.dominio.migracion import CreadorRegistroLegado
 from chibchaweb.dominio.repositorios import (
     RepositorioCatalogo,
     RepositorioComision,
@@ -51,6 +48,7 @@ from chibchaweb.dominio.repositorios import (
     UnidadDeTrabajo,
 )
 from chibchaweb.dominio.respaldo import (
+    AlgoritmoCifrado,
     ArchivoPlano,
     CifradoAES,
     CifradoCamellia,
@@ -67,8 +65,21 @@ from chibchaweb.persistencia.mapeadores import (
     MapeadorTicket,
     MapeadorUsuario,
 )
-from chibchaweb.persistencia.transacciones import UnidadDeTrabajoDjango
-from chibchaweb.servicio.servicios import (
+from chibchaweb.persistencia.transacciones import UnidadDeTrabajoBD
+from chibchaweb.servicio.implementaciones import (
+    ServicioAccesoImpl,
+    ServicioClientesImpl,
+    ServicioComisionesImpl,
+    ServicioConsultasImpl,
+    ServicioContingenciaImpl,
+    ServicioDistribuidoresImpl,
+    ServicioDominiosImpl,
+    ServicioEmpleadosImpl,
+    ServicioFacturacionImpl,
+    ServicioMigracionImpl,
+    ServicioSoporteImpl,
+)
+from chibchaweb.servicio.interfaces import (
     ServicioAcceso,
     ServicioClientes,
     ServicioComisiones,
@@ -90,6 +101,7 @@ class Contenedor:
     """Dependencias ya armadas y los 11 servicios (``servicio_*``)."""
 
     gestor: GestorContingencia
+    algoritmos: tuple[AlgoritmoCifrado, ...]
     usuarios: RepositorioUsuario
     suscripciones: RepositorioSuscripcion
     comisiones: RepositorioComision
@@ -103,7 +115,8 @@ class Contenedor:
     pasarela_pago: PasarelaPago
     registrador_dominio: RegistradorDominio
     fuente_legada: FuenteLegada
-    creadores_migracion: Sequence[CreadorRegistroLegado]
+    notificador: Notificador
+    creador_migracion: CreadorRegistroLegado
     servicio_acceso: ServicioAcceso
     servicio_clientes: ServicioClientes
     servicio_empleados: ServicioEmpleados
@@ -117,42 +130,22 @@ class Contenedor:
     servicio_contingencia: ServicioContingencia
 
 
-class _CreadoresPerezosos(Sequence):
-    """Los creadores de registros legados validan contra el catálogo actual (P-12), que está en la BD.
-
-    Se crean la primera vez que se usan para que armar el contenedor no necesite la BD: así la aplicación
-    arranca y puede entrar en contingencia aunque la BD esté caída (RT04).
-    """
-
-    def __init__(self, catalogo: RepositorioCatalogo):
-        self._catalogo = catalogo
-        self._creadores: list[CreadorRegistroLegado] | None = None
-
-    def _crear(self) -> list[CreadorRegistroLegado]:
-        if self._creadores is None:
-            self._creadores = [
-                CreadorClienteLegado(self._catalogo.listar_franquicias()),
-                CreadorHostingLegado(self._catalogo.listar_paquetes(), self._catalogo.listar_planes()),
-                CreadorPagoLegado(),
-            ]
-        return self._creadores
-
-    def __getitem__(self, indice):
-        return self._crear()[indice]
-
-    def __len__(self) -> int:
-        return len(self._crear())
-
-
-def construir_gestor() -> GestorContingencia:
-    """Un solo gestor por proceso: algoritmo según ``ALGORITMO_CIFRADO``, clave ``CLAVE_CIFRADO``."""
+def construir_algoritmos() -> tuple[AlgoritmoCifrado, ...]:
+    """Los cuatro algoritmos del modelo con la clave ``CLAVE_CIFRADO``."""
     clave = base64.b64decode(settings.CLAVE_CIFRADO)
-    algoritmos = [CifradoAES(clave), CifradoChaCha20(clave), CifradoCamellia(clave), CifradoTwofish(clave)]
-    return GestorContingencia(algoritmos, settings.ALGORITMO_CIFRADO, ArchivoPlano(settings.RUTA_RESPALDO))
+    return (CifradoAES(clave), CifradoChaCha20(clave), CifradoCamellia(clave), CifradoTwofish(clave))
+
+
+def construir_gestor(algoritmos: tuple[AlgoritmoCifrado, ...]) -> GestorContingencia:
+    """Un solo gestor por proceso: solo el algoritmo activo (``ALGORITMO_CIFRADO``) y el archivo plano."""
+    activo = next((a for a in algoritmos if a.nombre().lower() == settings.ALGORITMO_CIFRADO.lower()), None)
+    if activo is None:
+        raise ValidacionError("algoritmo", f"ALGORITMO_CIFRADO desconocido: {settings.ALGORITMO_CIFRADO!r}")
+    return GestorContingencia(activo, ArchivoPlano(settings.RUTA_RESPALDO))
 
 
 def _construir_adaptadores() -> tuple[
-    ProveedorAutenticacion, ValidadorMedioPago, PasarelaPago, RegistradorDominio, FuenteLegada
+    ProveedorAutenticacion, ValidadorMedioPago, PasarelaPago, RegistradorDominio, FuenteLegada, Notificador
 ]:
     if settings.SIMULAR_EXTERNOS:
         return (
@@ -161,6 +154,7 @@ def _construir_adaptadores() -> tuple[
             PasarelaPagoSimulada(),
             RegistradorDominioSimulado(),
             FuenteLegadaSimulada(),
+            NotificadorConsola(),
         )
     return (
         AdaptadorOAuth(
@@ -173,26 +167,28 @@ def _construir_adaptadores() -> tuple[
         AdaptadorProcesadorPagos(settings.URL_PROCESADOR_PAGOS, settings.CODIGO_COMERCIO, httpx.Client(timeout=10.0)),
         AdaptadorRegistradorDominio(settings.URL_REGISTRADOR_DOMINIOS, httpx.Client(timeout=10.0)),
         AdaptadorSistemaLegado(settings.ORIGEN_DATOS_LEGADO),
+        AdaptadorCorreo(f"{settings.SMTP_HOST}:{settings.SMTP_PUERTO}", settings.SMTP_REMITENTE),
     )
 
 
 @lru_cache
 def contenedor() -> Contenedor:
-    """Devuelve el contenedor único del proceso."""
-    gestor = construir_gestor()
+    """Devuelve el contenedor único del proceso. Armarlo no necesita la BD (RT04)."""
+    algoritmos = construir_algoritmos()
+    gestor = construir_gestor(algoritmos)
     catalogo = MapeadorCatalogo()
-    creadores = _CreadoresPerezosos(catalogo)
-    proveedor, validador, pasarela, registrador, fuente = _construir_adaptadores()
+    creador = CreadorRegistroLegado(catalogo)
+    proveedor, validador, pasarela, registrador, fuente, notificador = _construir_adaptadores()
     usuarios = MapeadorUsuario(gestor)
     suscripciones = MapeadorSuscripcion(gestor)
     comisiones = MapeadorComision(gestor)
     solicitudes = MapeadorSolicitudDominio(gestor)
     tickets = MapeadorTicket(gestor)
-    migraciones = MapeadorMigracion(creadores)
-    unidad = UnidadDeTrabajoDjango()
-    consultas = ServicioConsultas(usuarios, tickets)
+    migraciones = MapeadorMigracion(gestor, creador)
+    unidad = UnidadDeTrabajoBD()
     return Contenedor(
         gestor=gestor,
+        algoritmos=algoritmos,
         usuarios=usuarios,
         suscripciones=suscripciones,
         comisiones=comisiones,
@@ -206,18 +202,21 @@ def contenedor() -> Contenedor:
         pasarela_pago=pasarela,
         registrador_dominio=registrador,
         fuente_legada=fuente,
-        creadores_migracion=creadores,
-        servicio_acceso=ServicioAcceso(proveedor, validador, usuarios, catalogo, suscripciones),
-        servicio_clientes=ServicioClientes(validador, usuarios, catalogo, suscripciones),
-        servicio_empleados=ServicioEmpleados(usuarios, catalogo),
-        servicio_distribuidores=ServicioDistribuidores(usuarios),
-        servicio_consultas=consultas,
-        servicio_facturacion=ServicioFacturacion(pasarela, suscripciones),
-        servicio_dominios=ServicioDominios(ConstructorXML(), registrador, solicitudes, usuarios),
-        servicio_comisiones=ServicioComisiones(
-            [CategoriaBasica(), CategoriaPremium()], comisiones, usuarios, suscripciones
+        notificador=notificador,
+        creador_migracion=creador,
+        servicio_acceso=ServicioAccesoImpl(proveedor, validador, usuarios, catalogo, suscripciones),
+        servicio_clientes=ServicioClientesImpl(validador, usuarios, catalogo, suscripciones),
+        servicio_empleados=ServicioEmpleadosImpl(usuarios, catalogo),
+        servicio_distribuidores=ServicioDistribuidoresImpl(usuarios),
+        servicio_consultas=ServicioConsultasImpl(usuarios, tickets),
+        servicio_facturacion=ServicioFacturacionImpl(pasarela, suscripciones, notificador),
+        servicio_dominios=ServicioDominiosImpl(ConstructorXML(), registrador, solicitudes, usuarios),
+        servicio_comisiones=ServicioComisionesImpl(comisiones, usuarios, notificador, settings.CORREO_ADMINISTRADOR),
+        servicio_soporte=ServicioSoporteImpl(tickets, usuarios, catalogo),
+        servicio_migracion=ServicioMigracionImpl(
+            fuente, creador, migraciones, usuarios, suscripciones, catalogo, unidad
         ),
-        servicio_soporte=ServicioSoporte(consultas, usuarios, tickets, catalogo, suscripciones),
-        servicio_migracion=ServicioMigracion(fuente, creadores, migraciones, usuarios, suscripciones, catalogo, unidad),
-        servicio_contingencia=ServicioContingencia(gestor, usuarios, suscripciones, comisiones, solicitudes, unidad),
+        servicio_contingencia=ServicioContingenciaImpl(
+            gestor, algoritmos, usuarios, suscripciones, comisiones, solicitudes, tickets, unidad
+        ),
     )

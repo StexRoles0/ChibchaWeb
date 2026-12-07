@@ -17,7 +17,6 @@ from chibchaweb.persistencia.mapeadores.base import (
     a_fecha_hora,
     a_json,
     actualizado,
-    con_contingencia,
     de_json,
     iso,
     traducir_fallas_de_lectura,
@@ -28,35 +27,35 @@ from chibchaweb.persistencia.modelos_orm import ClienteOrm, SolicitudDominioOrm
 
 @traducir_fallas_de_lectura
 class MapeadorSolicitudDominio(Mapeador[SolicitudDominio], RepositorioSolicitudDominio):
-    """Respalda las solicitudes ya enviadas ante una caída de la BD (RT04)."""
+    """Respalda las solicitudes de dominio ante una caída de la BD (RT04)."""
+
+    _RAIZ = "SolicitudDominio"
 
     def __init__(self, gestor: GestorContingencia):
-        super().__init__("solicitud_dominio")
-        self._gestor = gestor
-
-    @property
-    def gestor(self) -> GestorContingencia:
-        return self._gestor
+        super().__init__("solicitud_dominio", gestor)
 
     # --- Mapeador<SolicitudDominio> -------------------------------------------------------------
     def insertar(self, objeto: SolicitudDominio) -> int:
-        datos = self._a_datos(objeto, "insertar", con_ids=False)
-        respaldo = a_json(datos)
+        datos = self._a_datos(objeto, "insertar")
 
         def accion() -> int:
             self._escribir_insertar(datos)
             return datos["id"]
 
-        id = con_contingencia(self._gestor, "SolicitudDominio.insertar", lambda: respaldo, accion)
+        id = self._escribir("insertar", objeto, accion)
         objeto.id = id
         return id
 
-    def actualizar(self, objeto: SolicitudDominio) -> None:
-        datos = self._a_datos(objeto, "actualizar", con_ids=True)
-        respaldo = a_json(datos)
-        con_contingencia(
-            self._gestor, "SolicitudDominio.actualizar", lambda: respaldo, lambda: self._escribir_actualizar(datos)
-        )
+    def actualizar(self, objeto: SolicitudDominio) -> bool:
+        datos = self._a_datos(objeto, "actualizar")
+        try:
+            self._escribir("actualizar", objeto, lambda: self._escribir_actualizar(datos))
+        except NoEncontradoError:
+            return False
+        return True
+
+    def _a_contenido(self, operacion: str, objeto: SolicitudDominio) -> str:
+        return a_json(self._a_datos(objeto, operacion))
 
     def buscar_por_id(self, id: int) -> SolicitudDominio:
         encontradas = self._cargar(SolicitudDominioOrm.objects.filter(id=id))
@@ -91,9 +90,10 @@ class MapeadorSolicitudDominio(Mapeador[SolicitudDominio], RepositorioSolicitudD
                 self._escribir_actualizar(datos)
 
     # --- consultas ------------------------------------------------------------------------------
-    def _cargar(self, consulta) -> list[SolicitudDominio]:
+    @staticmethod
+    def _cargar(consulta) -> list[SolicitudDominio]:
         filas = list(consulta.order_by("id"))
-        cargador = Cargador(self._gestor)
+        cargador = Cargador()
         solicitantes = cargador.clientes(
             ClienteOrm.objects.filter(usuario_id__in={f.solicitante_id for f in filas}).select_related(
                 *RELACIONES_CLIENTE
@@ -116,12 +116,12 @@ class MapeadorSolicitudDominio(Mapeador[SolicitudDominio], RepositorioSolicitudD
 
     # --- dominio -> datos / datos -> filas ------------------------------------------------------
     @staticmethod
-    def _a_datos(s: SolicitudDominio, operacion: str, con_ids: bool) -> dict[str, Any]:
+    def _a_datos(s: SolicitudDominio, operacion: str) -> dict[str, Any]:
         if s.solicitante.id is None:
             raise ValidacionError("solicitante", "El solicitante debe estar guardado")
         return {
             "_operacion": operacion,
-            "id": s.id if con_ids else None,
+            "id": s.id if operacion != "insertar" else None,
             "id_solicitante": s.solicitante.id,
             "nombre": s.nombre,
             "extension": s.extension,

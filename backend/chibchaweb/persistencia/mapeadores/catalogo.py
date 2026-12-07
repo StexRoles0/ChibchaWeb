@@ -42,10 +42,6 @@ class MapeadorCatalogo(RepositorioCatalogo):
             raise NoEncontradoError(f"No existe el plan {id}")
         return Cargador().plan(fila)
 
-    def listar_franquicias(self) -> list[Franquicia]:
-        cargador = Cargador()
-        return [cargador.franquicia(f) for f in FranquiciaOrm.objects.order_by("id")]
-
     def buscar_franquicia(self, nombre: str) -> Franquicia:
         fila = FranquiciaOrm.objects.filter(nombre=(nombre or "").strip().upper()).first()
         if fila is None:

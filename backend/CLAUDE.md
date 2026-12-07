@@ -12,36 +12,36 @@ backend/
 │   └── contenedor.py        # composition root: ÚNICO lugar que importa todas las capas
 ├── chibchaweb/
 │   ├── dominio/             # puro: sin django ni rest_framework
-│   │   ├── errores.py       # ErrorDominio, ValidacionError(campo), ReglaNegocioError, EstadoInvalidoError,
-│   │   │                    # NoEncontradoError, DuplicadoError(campo), ContingenciaActivaError
+│   │   ├── errores.py       # ErrorDominio, NoEncontradoError, ContingenciaActivaError (D-12)
 │   │   ├── cuentas.py       # Usuario, Cliente, Empleado, Distribuidor, CuentaAcceso, Rol, Direccion,
 │   │   │                    # MedioPago, TarjetaCredito, Franquicia
-│   │   ├── hospedaje.py     # PaqueteHosting, PlanPago, SitioWeb, Suscripcion, Plataforma
+│   │   ├── hospedaje.py     # PaqueteHosting, PlanPago, SitioWeb, Suscripcion, Plataforma, EstadoSuscripcion
 │   │   ├── facturacion.py   # Pago, Comision, Cheque, CategoriaDistribuidor(+Basica, Premium), EstadoPago
 │   │   ├── dominios_web.py  # SolicitudDominio, ConstructorSolicitud, ConstructorXML, EstadoSolicitud
 │   │   ├── soporte.py       # Ticket, MovimientoTicket, NivelServicio, CategoriaTicket, EstadoTicket
-│   │   ├── migracion.py     # ProcesoMigracion, EntradaLog, RegistroLegado(+3), CreadorRegistroLegado(+3), …
+│   │   ├── migracion.py     # ProcesoMigracion, EntradaLog, RegistroLegado(+3), CreadorRegistroLegado, EstadoMigracion, NivelLog
 │   │   ├── integraciones.py # ProveedorAutenticacion, IdentidadExterna, ValidadorMedioPago, PasarelaPago,
-│   │   │                    # RegistradorDominio, FuenteLegada (ABC)
+│   │   │                    # RegistradorDominio, FuenteLegada, Notificador (ABC)
 │   │   ├── respaldo.py      # GestorContingencia, AlgoritmoCifrado(+4), MedioRespaldo, ArchivoPlano
-│   │   └── repositorios.py  # Repositorio* (ABC) + UnidadDeTrabajo
-│   ├── transaccion.py       # módulo neutro: cuenta de escrituras por transacción (D-33); solo importa Django
+│   │   └── repositorios.py  # Repositorio[T] (ABC, Generic) + Repositorio* + UnidadDeTrabajo
 │   ├── servicio/
-│   │   ├── dto.py           # @dataclass(frozen=True) de cada DTO + enums TipoEntidad, CategoriaPerfil
-│   │   └── servicios.py     # los 11 Servicio*; reciben repositorios/adaptadores por __init__
+│   │   ├── dto.py           # @dataclass de los 21 DTO de DC-SRV-01 (sin enums: tipoEntidad es str)
+│   │   ├── interfaces.py    # las 11 interfaces ServicioX (ABC) del modelo
+│   │   └── implementaciones/ # ServicioXImpl(ServicioX); reciben repositorios/integraciones por __init__
 │   ├── persistencia/
 │   │   ├── modelos_orm.py   # models.Model con managed=False y db_table de schema.sql
-│   │   ├── mapeadores/      # paquete: Mapeador[T] (Generic, ABC) + 7 MapeadorX(Mapeador[X], RepositorioX)
-│   │   └── transacciones.py # UnidadDeTrabajoDjango
+│   │   ├── mapeadores.py    # Mapeador[T] (Generic, ABC; _gestor, _respaldar) + 6 MapeadorX(Mapeador[X], RepositorioX) + MapeadorCatalogo(RepositorioCatalogo)
+│   │   └── transacciones.py # UnidadDeTrabajoBD
 │   ├── adaptadores/
-│   │   ├── oauth.py, pagos.py, registrador.py, legado.py   # AdaptadorX reales
+│   │   ├── oauth.py, pagos.py, registrador.py, legado.py, correo.py   # los 6 AdaptadorX reales
 │   │   └── simulados.py     # implementaciones simuladas (decisiones D-06)
 │   ├── web/
 │   │   ├── urls.py, vistas.py, serializadores.py  # serializers solo validan forma y crean DTO
 │   │   ├── permisos.py      # EsCliente, TieneOperacion("…")
-│   │   ├── errores.py       # exception_handler: ErrorDominio → HTTP (api.md §Errores)
+│   │   ├── errores.py       # exception_handler: errores técnicos → HTTP (api.md §Respuestas)
+│   │   │                    # importa los errores desde chibchaweb.servicio.errores (reexporta los del dominio)
 │   │   └── utilidades.py    # @transaccional, sesion_usuario(request)
-│   └── tareas/management/commands/   # cargar_pagos, calcular_comisiones, generar_cheques
+│   └── tareas/management/commands/   # cargar_pagos, liquidar_comisiones
 ├── datos_legados/           # clientes.csv, hosting.csv, pagos.csv (fuente simulada)
 └── tests/
     ├── falsos.py            # Repositorio*EnMemoria, adaptadores falsos
@@ -55,63 +55,53 @@ Si un archivo pasa de unas 600 líneas, se convierte en paquete (`dominio/cuenta
 
 ```python
 class Suscripcion:
-    """Contrato de hospedaje de un sitio (DC-MDO-01)."""
-
-    def __init__(
-        self,
-        titular: "Cliente",
-        sitio: SitioWeb,
-        paquete: PaqueteHosting,
-        plan: PlanPago,
-        fecha_inicio: date,
-        id: int | None = None,
-        fecha_corte: date | None = None,
-        activa: bool = True,
-        pagos: list["Pago"] | None = None,
-    ):
-        self._id = id
+    """Contrato de hospedaje (DC-MDO-01). Persistente."""
+    def __init__(self, titular: "Cliente", sitio: SitioWeb, paquete: PaqueteHosting, plan: PlanPago,
+                 fecha_inicio: date, fecha_corte: date, id: int | None = None,
+                 estado: EstadoSuscripcion = EstadoSuscripcion.ACTIVA, intentos_fallidos: int = 0,
+                 fecha_proximo_intento: date | None = None, pagos: list["Pago"] | None = None):
         ...
 
-    @property
-    def fecha_corte(self) -> date:
-        return self._fecha_corte
-
-    def monto_del_periodo(self) -> Decimal:  # montoDelPeriodo(): Decimal
+    def monto_del_periodo(self) -> Decimal:              # montoDelPeriodo(): Decimal
         return self._paquete.calcular_monto(self._plan)
 
-    def cobrar(self, pasarela: PasarelaPago) -> "Pago":  # cobrar(pasarela): Pago
-        ...
+    def requiere_cobro(self, fecha: date) -> bool: ...   # requiereCobro(fecha): Boolean (RN-17)
+    def cobrar(self, pasarela: PasarelaPago) -> "Pago": ...  # RN-18: reintentos y suspensión
+    def cancelar(self) -> bool:                          # cancelar(): Boolean
+        if self._estado is EstadoSuscripcion.CANCELADA:
+            return False                                 # regla incumplida → False, sin excepción
+        self._estado = EstadoSuscripcion.CANCELADA
+        return True
 ```
 
-- Las interfaces del modelo (`«interface»`) son `abc.ABC` con `@abstractmethod`. Las clases abstractas también, y solo sus métodos abstractos llevan `@abstractmethod`.
-- Las colecciones `[0..*]` son listas privadas. Se exponen como `tuple` de solo lectura y se modifican únicamente con los métodos del modelo (`agregar_pago`, `agregar_referido`).
-- Las fechas son `date`/`datetime` con zona `America/Bogota` (`USE_TZ=True`). Los montos son `Decimal`.
-- Las validaciones lanzan las excepciones de `dominio.errores`. No devuelvas `False` para avisar un error, salvo en los métodos `validar(): Boolean` del modelo. Esos devuelven el booleano, pero el servicio lanza la excepción cuando el resultado es `False` y se requiere que sea válido.
-- Los DTO son `@dataclass(frozen=True)` con los campos en `snake_case`. La capa web convierte a `camelCase` con el renderer.
+- `«interface»` → `abc.ABC` con todos los métodos `@abstractmethod`. Clase abstracta → `ABC` y solo sus operaciones en cursiva son abstractas.
+- Plantillas: `class Repositorio(ABC, Generic[T])`, `class RepositorioTicket(Repositorio["Ticket"])`; `class Mapeador(ABC, Generic[T])`, `class MapeadorTicket(Mapeador["Ticket"], RepositorioTicket)`.
+- Colecciones `[0..*]` = listas privadas expuestas como `tuple` y modificadas solo con los métodos del modelo.
+- Fechas `date`/`datetime` con zona `America/Bogota` (`USE_TZ=True`). Montos `Decimal`.
+- `Boolean` del modelo = `bool` de Python. Las excepciones solo se usan para lo técnico (D-12).
+- DTO: `@dataclass` con campos en `snake_case`; la capa web convierte a `camelCase`.
+- La implementación del servicio arma los DTO de salida; nunca devuelve objetos del dominio.
 
 ## Vistas
 
 ```python
-class VistaEnrutamiento(APIView):
+class VistaTicketEscalar(APIView):
     permission_classes = [TieneOperacion("ATENDER_TICKETS")]
-
     @transaccional
     def post(self, request, id):
-        s = EnrutamientoSerializer(data=request.data)
-        s.is_valid(raise_exception=True)
-        contenedor().servicio_soporte.enrutar_por_nivel_servicio(
-            id, sesion_usuario(request).id_usuario, s.validated_data["escalar"], s.validated_data["observacion"]
-        )
-        return Response(status=204)
+        s = ObservacionSerializer(data=request.data); s.is_valid(raise_exception=True)
+        r = contenedor().servicio_soporte.escalar_ticket(id, sesion_usuario(request).id_usuario,
+                                                         s.validated_data["observacion"])
+        return respuesta(r)   # 200, o 202 si r.en_contingencia
 ```
 
-Una vista llama **un** método de servicio. La excepción es `POST /dominios/solicitudes`, que encadena DOM-01 y DOM-02 porque uno incluye al otro. Una vista no tiene `if` de negocio ni toca el ORM.
+Una vista llama **una** operación de servicio (excepción: el callback OAuth, que llama `iniciar_sesion` y `determinar_rol`). Una vista no tiene `if` de negocio ni toca el ORM.
 
 ## Pruebas
 
 - `tests/dominio/`: sin BD ni Django. Una prueba por regla, por ejemplo `test_rn01_monto_oro_semestral_es_54`.
 - `tests/servicio/`: el servicio con `Repositorio*EnMemoria` y adaptadores falsos, para comprobar la orquestación.
-- `tests/persistencia/`: `@pytest.mark.django_db` contra PostgreSQL. Se guarda y se vuelve a cargar cada agregado y se compara. Contingencia: se simula `OperationalError` y se verifica el archivo de respaldo.
+- `tests/persistencia/`: `@pytest.mark.django_db` contra PostgreSQL. Se guarda y se vuelve a cargar cada agregado y se compara. Contingencia: se simula `OperationalError` en cualquier mapeador que escribe y se verifica el archivo de respaldo y la sincronización con `restaurar`.
 - `tests/web/`: `APIClient` contra los endpoints, revisando los códigos de `api.md`.
 - La cobertura mínima de `dominio` y `servicio` es del 85 %.
 
@@ -126,4 +116,4 @@ ruff check . && ruff format --check .
 python manage.py runserver 0.0.0.0:8000
 ```
 
-Dependencias base: `django>=5.0`, `djangorestframework`, `djangorestframework-camel-case`, `django-environ`, `psycopg[binary]`, `httpx`, `joserfc`, `cryptography`. Desarrollo: `pytest`, `pytest-django`, `pytest-cov`, `import-linter`, `ruff`, `freezegun`.
+Dependencias base: `django>=5.0`, `djangorestframework`, `djangorestframework-camel-case`, `django-environ`, `psycopg[binary]`, `authlib`, `httpx`, `cryptography`, `twofish`. Tareas: `supercronic` en la imagen del contenedor `tareas`. Desarrollo: `pytest`, `pytest-django`, `pytest-cov`, `import-linter`, `ruff`, `freezegun`.

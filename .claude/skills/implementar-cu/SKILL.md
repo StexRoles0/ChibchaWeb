@@ -17,14 +17,15 @@ Lee `docs/casos-de-uso.md` (fila y flujo de **$ARGUMENTS**), `docs/plan-implemen
 | Elemento | Valor |
 |---|---|
 | Actor y permiso | … |
-| Método(s) de servicio (firma del modelo) | `ServicioX.metodo(params): Retorno` |
+| Operación(es) de servicio (firma de DC-SRV-01) | `ServicioX.operacion(params): DTO` |
 | Clases/métodos del dominio involucrados | … (de `docs/modelo/dominio.md`) |
 | Repositorios y métodos | `RepositorioX.metodo` |
 | Adaptadores | … |
 | Reglas | RN-.. |
 | Endpoint(s) | verbo + ruta + DTO (de `docs/api.md`) |
 | Pantalla(s) y ruta Angular | M-.. (de `docs/ui.md`) |
-| Flujos alternos → código HTTP | … |
+| Flujos alternos → respuesta (`exito=false`, `errores`, `enContingencia`, HTTP) | … |
+| Huecos de `pendientes-modelo.md` que toca | P-.. (si está `pendiente`, pregunta a Steven antes de delegar) |
 
 Revisa también qué depende de otros CU que todavía no están (por ejemplo, si falta login). Si falta algo de las fases 1 y 2 (dominio o mapeadores), encárgalo primero.
 

@@ -18,20 +18,20 @@ test.describe('CU-DIS-02 Crear distribuidor', () => {
     await page.getByRole('button', { name: 'Guardar' }).click();
     const r = await creado;
     expect(r.status()).toBe(201);
-    const { codigo } = await r.json();
-    expect(codigo).toMatch(/^DIS-[A-Z0-9]{6}$/);
+    expect(await r.json()).toMatchObject({ exito: true, enContingencia: false }); // idGenerado es el id; el código se ve en el detalle
 
     await expect(page).toHaveURL(/\/gestion\/distribuidores\/\d+$/);
     await expect(page.getByRole('heading', { name: `Distribuidora Nueva ${u}` })).toBeVisible();
-    await expect(page.getByText(codigo, { exact: true })).toBeVisible();
+    const codigo = (await page.locator('.codigo').innerText()).trim();
+    expect(codigo).toMatch(/^DIS-[A-Z0-9]{6}$/);
 
     await page.goto('/gestion/distribuidores');
-    await page.getByLabel('Buscar distribuidores').fill(`${u}01`);
+    await page.getByLabel('Buscar distribuidores').fill(`Distribuidora Nueva ${u}`);
     await expect(page.getByRole('row', { name: new RegExp(codigo) })).toBeVisible();
     expect(sql(`SELECT codigo FROM distribuidor WHERE documento='${u}01'`)).toBe(codigo);
   });
 
-  test('FA: documento o correo duplicado -> 409 DUPLICADO con el campo', async ({ page }) => {
+  test('FA: documento duplicado -> exito=false con el mensaje sobre los botones y no se crea', async ({ page }) => {
     const u = unico();
     await ingresarComo(page, GESTION, /\/gestion$/);
     await page.goto('/gestion/distribuidores/nuevo');
@@ -42,8 +42,10 @@ test.describe('CU-DIS-02 Crear distribuidor', () => {
     const envio = page.waitForResponse((r) => r.url().endsWith('/api/v1/distribuidores') && r.request().method() === 'POST');
     await page.getByRole('button', { name: 'Guardar' }).click();
     const r = await envio;
-    expect(r.status()).toBe(409);
-    expect(await r.json()).toMatchObject({ codigo: 'DUPLICADO', campo: 'documento' });
-    await expect(page.locator('#documento-error')).toBeVisible();
+    expect(r.status()).toBe(200);
+    expect(await r.json()).toMatchObject({ exito: false });
+    await expect(page.getByRole('alert').filter({ hasText: /documento/i })).toBeVisible();
+    await expect(page).toHaveURL(/\/nuevo$/);
+    expect(sql(`SELECT count(*) FROM usuario WHERE correo='dupdis${u}@correo.co'`)).toBe('0');
   });
 });

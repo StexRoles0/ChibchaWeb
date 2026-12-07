@@ -34,12 +34,23 @@ CLASES = [
             "cancelar_suscripcion",
         ],
     ),
-    (cuentas, "Empleado", "Usuario", ["es_autenticable", "cambiar_rol", "puede_realizar"]),
+    (cuentas, "Empleado", "Usuario", ["es_autenticable", "puede_realizar"]),
     (
         cuentas,
         "Distribuidor",
         "Usuario",
-        ["es_autenticable", "agregar_referido", "cantidad_referidos", "agregar_comision", "determinar_categoria"],
+        [
+            "es_autenticable",
+            "agregar_referido",
+            "cantidad_referidos",
+            "agregar_comision",
+            "registrar_intento_fallido",
+            "reiniciar_intentos",
+            "recalcular_categoria",
+            "porcentaje_comision",
+            "requiere_liquidacion",
+            "liquidar",
+        ],
     ),
     (cuentas, "CuentaAcceso", None, ["coincide_con", "registrar_acceso"]),
     (cuentas, "Rol", None, ["otorgar", "revocar", "permite"]),
@@ -49,20 +60,21 @@ CLASES = [
     (cuentas, "Franquicia", None, ["reconoce_numero"]),
     (hospedaje, "PaqueteHosting", None, ["calcular_monto"]),
     (hospedaje, "PlanPago", None, ["aplicar_descuento"]),
-    (hospedaje, "SitioWeb", None, ["asignar_dominio_propio", "tiene_dominio_propio"]),
+    (hospedaje, "SitioWeb", None, []),
     (
         hospedaje,
         "Suscripcion",
         None,
         [
             "monto_del_periodo",
-            "esta_vencida",
+            "requiere_cobro",
             "avanzar_corte",
             "cambiar_paquete",
             "cambiar_plan",
             "agregar_pago",
             "suspender",
             "cobrar",
+            "cancelar",
         ],
     ),
     (facturacion, "Pago", None, ["es_exitoso", "esta_disponible_para_comision", "marcar_comisionado"]),
@@ -75,7 +87,7 @@ CLASES = [
         dominios_web,
         "SolicitudDominio",
         None,
-        ["nombre_completo", "validar_formato", "esta_pendiente", "construir_documento", "enviar_a"],
+        ["dominio_completo", "es_valida", "requiere_envio", "generar_documento", "enviar"],
     ),
     (
         dominios_web,
@@ -89,7 +101,12 @@ CLASES = [
         "ConstructorSolicitud",
         ["iniciar_documento", "agregar_solicitante", "agregar_dominio", "agregar_fecha", "obtener_resultado"],
     ),
-    (soporte, "Ticket", None, ["escalar", "resolver", "esta_abierto", "ultimo_movimiento"]),
+    (
+        soporte,
+        "Ticket",
+        None,
+        ["escalar", "resolver", "esta_abierto", "registrar_movimiento", "ultimo_movimiento", "historial"],
+    ),
     (soporte, "MovimientoTicket", None, ["resulta_en_resolucion"]),
     (soporte, "NivelServicio", None, ["puede_escalar", "precede"]),
     (
@@ -107,6 +124,9 @@ CLASES = [
             "marcar_ejecutado",
             "marcar_revertido",
             "preparar_ejecucion",
+            "agregar_registro",
+            "registros_validos",
+            "entradas",
         ],
     ),
     (migracion, "EntradaLog", None, ["es_error"]),
@@ -114,21 +134,19 @@ CLASES = [
     (migracion, "ClienteLegado", "RegistroLegado", ["validar", "a_cliente"]),
     (migracion, "HostingLegado", "RegistroLegado", ["validar", "a_suscripcion"]),
     (migracion, "PagoLegado", "RegistroLegado", ["validar", "a_pago"]),
-    (migracion, "CreadorRegistroLegado", None, ["tipo", "crear_registro", "procesar"]),
-    (migracion, "CreadorClienteLegado", "CreadorRegistroLegado", ["tipo", "crear_registro"]),
-    (migracion, "CreadorHostingLegado", "CreadorRegistroLegado", ["tipo", "crear_registro"]),
-    (migracion, "CreadorPagoLegado", "CreadorRegistroLegado", ["tipo", "crear_registro"]),
+    (migracion, "CreadorRegistroLegado", None, ["crear_registro"]),
     (integraciones, "ProveedorAutenticacion", None, ["autorizar"]),
     (integraciones, "IdentidadExterna", None, ["puede_prellenar_registro"]),
     (integraciones, "ValidadorMedioPago", None, ["verificar"]),
     (integraciones, "PasarelaPago", None, ["cobrar"]),
     (integraciones, "RegistradorDominio", None, ["enviar"]),
     (integraciones, "FuenteLegada", None, ["leer_registros"]),
+    (integraciones, "Notificador", None, ["notificar"]),
     (
         respaldo,
         "GestorContingencia",
         None,
-        ["cambiar_algoritmo", "cambiar_medio", "respaldar", "recuperar_pendientes", "confirmar_sincronizacion"],
+        ["cambiar_algoritmo", "respaldar", "recuperar_pendientes", "confirmar_sincronizacion"],
     ),
     (respaldo, "AlgoritmoCifrado", None, ["nombre", "cifrar", "descifrar"]),
     (respaldo, "CifradoAES", "AlgoritmoCifrado", ["nombre", "cifrar", "descifrar"]),
@@ -151,12 +169,12 @@ ABSTRACTAS = {
         "obtener_resultado",
     },
     "RegistroLegado": {"validar"},
-    "CreadorRegistroLegado": {"tipo", "crear_registro"},
     "ProveedorAutenticacion": {"autorizar"},
     "ValidadorMedioPago": {"verificar"},
     "PasarelaPago": {"cobrar"},
     "RegistradorDominio": {"enviar"},
     "FuenteLegada": {"leer_registros"},
+    "Notificador": {"notificar"},
     "AlgoritmoCifrado": {"nombre", "cifrar", "descifrar"},
     "MedioRespaldo": {"escribir", "leer_pendientes", "disponible", "limpiar"},
 }
@@ -164,7 +182,8 @@ ABSTRACTAS = {
 ENUMERACIONES = [
     (hospedaje, "Plataforma", ["WINDOWS", "UNIX"]),
     (facturacion, "EstadoPago", ["EXITOSO", "FALLIDO"]),
-    (dominios_web, "EstadoSolicitud", ["REGISTRADA", "ENVIADA", "FALLIDA"]),
+    (dominios_web, "EstadoSolicitud", ["REGISTRADA", "ENVIADA", "PENDIENTE_REENVIO"]),
+    (hospedaje, "EstadoSuscripcion", ["ACTIVA", "EN_MORA", "SUSPENDIDA", "CANCELADA"]),
     (soporte, "CategoriaTicket", ["RENDIMIENTO", "CORREO", "BASE_DATOS", "DOMINIO", "OTRA"]),
     (soporte, "EstadoTicket", ["ABIERTO", "ESCALADO", "RESUELTO"]),
     (migracion, "EstadoMigracion", ["CREADA", "SIMULADA", "APROBADA", "EJECUTADA", "REVERTIDA", "CANCELADA"]),
@@ -190,71 +209,60 @@ def test_enumeraciones(modulo, nombre, literales):
     assert issubclass(clase, enum.Enum) and [m.name for m in clase] == literales
 
 
-def test_metodos_privados_del_modelo():
-    assert hasattr(dominios_web.SolicitudDominio, "_marcar_enviada")
-    assert hasattr(dominios_web.SolicitudDominio, "_marcar_fallida")
-    assert not hasattr(dominios_web.SolicitudDominio, "marcar_enviada")
+def test_el_modelo_corregido_retiro_estas_operaciones():
+    retiradas = {
+        cuentas.Empleado: ["cambiar_rol"],
+        cuentas.Distribuidor: ["determinar_categoria"],
+        hospedaje.Suscripcion: ["activa", "esta_vencida"],
+        hospedaje.SitioWeb: ["dominio_propio", "asignar_dominio_propio", "tiene_dominio_propio"],
+        dominios_web.SolicitudDominio: ["nombre_completo", "validar_formato", "esta_pendiente", "enviar_a"],
+        respaldo.GestorContingencia: ["cambiar_medio", "algoritmos", "algoritmo_activo"],
+    }
+    for clase, nombres in retiradas.items():
+        for nombre in nombres:
+            assert not hasattr(clase, nombre), f"{clase.__name__}.{nombre}"
+    for creador in ("CreadorClienteLegado", "CreadorHostingLegado", "CreadorPagoLegado"):
+        assert not hasattr(migracion, creador)
+
+
+def test_repositorios_son_especializaciones_de_la_plantilla():
+    for nombre in (
+        "RepositorioUsuario",
+        "RepositorioSuscripcion",
+        "RepositorioComision",
+        "RepositorioSolicitudDominio",
+        "RepositorioTicket",
+        "RepositorioMigracion",
+    ):
+        assert repositorios.Repositorio in getattr(repositorios, nombre).__mro__[1:], nombre
+    assert repositorios.Repositorio not in repositorios.RepositorioCatalogo.__mro__
 
 
 def test_repositorios_tienen_los_metodos_del_modelo():
+    plantilla = {"insertar", "actualizar", "buscar_por_id", "buscar_por_filtro"}
     esperado = {
-        "RepositorioUsuario": {
-            "insertar",
-            "actualizar",
-            "buscar_por_id",
-            "buscar_por_filtro",
+        "Repositorio": plantilla,
+        "RepositorioUsuario": plantilla
+        | {
             "buscar_por_identificador_externo",
-            "buscar_distribuidor_por_codigo",
-            "inactivar",
             "buscar_por_correo",
+            "buscar_distribuidor_por_codigo",
             "buscar_clientes",
             "buscar_empleados",
             "buscar_distribuidores",
+            "buscar_distribuidores_por_liquidar",
             "restaurar",
         },
-        "RepositorioSuscripcion": {
-            "insertar",
-            "actualizar",
-            "buscar_por_id",
-            "buscar_por_filtro",
-            "buscar_vencidas",
-            "registrar_pago",
-            "buscar_pagos_para_comision",
-            "buscar_sitio",
-            "restaurar",
-        },
-        "RepositorioComision": {
-            "insertar",
-            "actualizar",
-            "buscar_por_id",
-            "buscar_por_filtro",
-            "registrar_cheque",
-            "restaurar",
-        },
-        "RepositorioSolicitudDominio": {
-            "insertar",
-            "actualizar",
-            "buscar_por_id",
-            "buscar_por_filtro",
-            "buscar_por_solicitante",
-            "restaurar",
-        },
-        "RepositorioTicket": {
-            "insertar",
-            "actualizar",
-            "buscar_por_id",
-            "buscar_por_filtro",
-            "buscar_creados_el",
-            "buscar_abiertos",
-            "buscar_por_reportante",
-        },
-        "RepositorioMigracion": {"insertar", "actualizar", "buscar_por_id", "buscar_por_filtro"},
+        "RepositorioSuscripcion": plantilla | {"buscar_por_cobrar", "buscar_sitio", "restaurar"},
+        "RepositorioComision": plantilla | {"restaurar"},
+        "RepositorioSolicitudDominio": plantilla | {"buscar_por_solicitante", "restaurar"},
+        "RepositorioTicket": plantilla | {"buscar_creados_el", "buscar_abiertos", "buscar_por_reportante", "restaurar"},
+        "RepositorioMigracion": plantilla,
         "RepositorioCatalogo": {
             "listar_paquetes",
             "buscar_paquete",
             "listar_planes",
             "buscar_plan",
-            "listar_franquicias",  # P-17
             "buscar_franquicia",
             "buscar_rol",
             "buscar_nivel_inicial",

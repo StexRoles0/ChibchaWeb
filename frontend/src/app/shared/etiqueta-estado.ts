@@ -3,17 +3,20 @@ import { ChangeDetectionStrategy, Component, computed, input } from '@angular/co
 const COLORES: Record<string, 'azul' | 'oro' | 'verde' | 'rojo' | 'gris'> = {
   ABIERTO: 'azul',
   REGISTRADA: 'azul',
+  ACTIVA: 'azul',
   ESCALADO: 'oro',
   SIMULADA: 'oro',
+  EN_MORA: 'oro',
+  PENDIENTE_REENVIO: 'oro',
   RESUELTO: 'verde',
   ENVIADA: 'verde',
   EJECUTADA: 'verde',
   EXITOSO: 'verde',
   ACTIVO: 'verde',
-  FALLIDA: 'rojo',
   REVERTIDA: 'rojo',
   FALLIDO: 'rojo',
   CANCELADA: 'rojo',
+  SUSPENDIDA: 'rojo',
   INACTIVO: 'gris',
 };
 

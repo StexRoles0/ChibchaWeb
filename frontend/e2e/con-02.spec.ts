@@ -1,20 +1,19 @@
 import { expect, test } from '@playwright/test';
-import { cerrarSesion, crearDistribuidorApi, crearTicketApi, GESTION, ingresarComo, registrarCliente, SOPORTE } from './apoyo/acciones';
+import { ADMIN, cerrarSesion, crearDistribuidorApi, crearTicketApi, GESTION, ingresarComo, registrarCliente, SOPORTE } from './apoyo/acciones';
 import { unico } from './apoyo/entorno';
 
 test.describe('CU-CON-02 Consultar detalle', () => {
-  test('FP: M-16 abre el panel de detalle de un cliente con datos personales, hospedaje y facturación', async ({ page }) => {
+  test('FP: M-16 abre el panel de detalle de un cliente con sus datos, hospedaje y facturación', async ({ page }) => {
     const d = await registrarCliente(page, { codigoDistribuidor: 'DIS-ANDES1' });
     await cerrarSesion(page);
-    await ingresarComo(page, GESTION, /\/gestion$/);
-    await page.goto('/gestion/clientes');
+    await ingresarComo(page, ADMIN, /\/admin$/);
+    await page.goto('/admin/consultas?tipo=CLIENTE');
     await page.getByLabel('Buscar clientes').fill(d.correo);
     const detalle = page.waitForResponse((r) => /\/api\/v1\/consultas\/CLIENTE\/\d+$/.test(r.url()));
-    await page.getByRole('button', { name: new RegExp(`Ver detalle de ${d.nombre}`) }).click();
+    await page.getByRole('button', { name: /Ver detalle de/ }).first().click();
     expect((await detalle).status()).toBe(200);
     const panel = page.getByRole('complementary');
-    await expect(panel.getByRole('heading', { name: d.nombre })).toBeVisible();
-    for (const t of [d.correo, d.telefono, 'Calle 10 # 5-20, Sogamoso', 'DIS-ANDES1', `${d.sitio}.chibchaweb.`, 'Chibcha-Oro', 'Semestral', 'VISA •••• 4242']) {
+    for (const t of [d.correo, d.telefono, 'Calle 10 # 5-20, Sogamoso', 'DIS-ANDES1', 'Chibcha-Oro', 'Semestral', 'VISA •••• 4242']) {
       await expect(panel).toContainText(t);
     }
   });
@@ -24,7 +23,9 @@ test.describe('CU-CON-02 Consultar detalle', () => {
     await ingresarComo(page, GESTION, /\/gestion$/);
     await page.goto('/gestion/empleados');
     await page.getByLabel('Buscar empleados').fill('sergio');
+    const detalleEmpleado = page.waitForResponse((r) => /\/api\/v1\/consultas\/EMPLEADO\/\d+$/.test(r.url()));
     await page.getByRole('link', { name: 'Ver Sergio Soporte' }).click();
+    expect((await detalleEmpleado).status()).toBe(200);
     await expect(page.getByRole('heading', { name: 'Sergio Soporte' })).toBeVisible();
     await expect(page.getByText('E-1002')).toBeVisible();
     await expect(page.getByText('soporte@chibchaweb.co')).toBeVisible();
@@ -47,6 +48,7 @@ test.describe('CU-CON-02 Consultar detalle', () => {
     await expect(detalle.getByRole('heading', { name: `Ticket #${id}` })).toBeVisible();
     await expect(detalle).toContainText(`Ticket para consultar detalle ${u}`);
     await expect(detalle).toContainText('Gabriela Gestión');
+    await expect(detalle).not.toContainText('Sitio'); // D-20: el ticket no lleva sitio afectado
     await expect(detalle.getByText('Aún no tiene movimientos.')).toBeVisible();
   });
 

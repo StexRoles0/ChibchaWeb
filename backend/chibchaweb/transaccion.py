@@ -5,9 +5,12 @@ otras filas, el rollback las descarta y un evento respaldado quedaría huérfano
 como es todo o nada, bloquearía el respaldo). Por eso la persistencia no respalda cuando
 ``hay_escrituras_previas()``: responde 503 sin evento, el rollback deja la BD coherente y el usuario reintenta.
 
-La transacción más externa la abren ``@transaccional`` (web) y ``UnidadDeTrabajoDjango`` (persistencia) con
+La transacción más externa la abren ``@transaccional`` (web) y ``UnidadDeTrabajoBD`` (persistencia) con
 ``abrir()``/``cerrar()``. Fuera de ellas (tareas programadas, pruebas de un mapeador) cada escritura es su propia
 transacción y nunca tiene escrituras previas.
+
+Una operación reversible (la unidad de trabajo de la migración, ``abrir(reversible=True)``) tampoco se respalda: si la
+BD falla se revierte entera (regla única de RT04, arquitectura §7).
 """
 
 from __future__ import annotations
@@ -22,21 +25,27 @@ from django.db import transaction
 class _Estado(threading.local):
     profundidad = 0  # transacciones abiertas con abrir() (la más externa pone la cuenta en cero)
     escrituras = 0  # escrituras respaldables confirmadas dentro de la transacción más externa
+    reversibles = 0  # transacciones abiertas con ``reversible=True``
 
 
 _estado = _Estado()
 
 
-def abrir() -> None:
+def abrir(reversible: bool = False) -> None:
     if _estado.profundidad == 0:
         _estado.escrituras = 0
     _estado.profundidad += 1
+    if reversible:
+        _estado.reversibles += 1
 
 
-def cerrar() -> None:
+def cerrar(reversible: bool = False) -> None:
     _estado.profundidad = max(0, _estado.profundidad - 1)
+    if reversible:
+        _estado.reversibles = max(0, _estado.reversibles - 1)
     if _estado.profundidad == 0:
         _estado.escrituras = 0
+        _estado.reversibles = 0
 
 
 def registrar_escritura() -> None:
@@ -47,6 +56,11 @@ def registrar_escritura() -> None:
 
 def hay_escrituras_previas() -> bool:
     return _estado.profundidad > 0 and _estado.escrituras > 0
+
+
+def es_reversible() -> bool:
+    """Hay una unidad de trabajo reversible abierta: si la BD falla, se revierte en vez de respaldar."""
+    return _estado.reversibles > 0
 
 
 @contextmanager

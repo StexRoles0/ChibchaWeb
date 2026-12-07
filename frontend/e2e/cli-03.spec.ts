@@ -10,18 +10,26 @@ test.describe('CU-CLI-03 Modificar perfil', () => {
     await expect(page.getByLabel('Correo electrónico')).toHaveJSProperty('readOnly', true);
     await page.getByLabel('Teléfono').fill('3112223344');
     await page.getByLabel('Ciudad de residencia').fill('Tunja');
-    let guardado = page.waitForResponse((r) => r.url().includes('/api/v1/clientes/me?categoria=PERSONAL'));
+    // Guardar valida primero (validacion-perfil) y manda CambiosPerfil solo con datosPersonales.
+    const validacion = page.waitForResponse((r) => r.url().endsWith('/api/v1/clientes/me/validacion-perfil'));
+    let guardado = page.waitForResponse((r) => r.url().endsWith('/api/v1/clientes/me') && r.request().method() === 'PATCH');
     await page.getByRole('button', { name: 'Guardar cambios' }).click();
-    expect((await guardado).status()).toBe(204);
+    expect((await validacion).status()).toBe(200);
+    const respuesta = await guardado;
+    expect(respuesta.status()).toBe(200);
+    expect(Object.keys(respuesta.request().postDataJSON())).toEqual(['datosPersonales']);
+    expect(await respuesta.json()).toMatchObject({ exito: true });
     await expect(page.getByRole('status').filter({ hasText: /guard|actualiz/i })).toBeVisible();
 
     // PAQUETE_PLAN
     await page.getByRole('tab', { name: 'Paquete y plan' }).click();
     await page.getByRole('radio', { name: /Chibcha-Platino/ }).check({ force: true });
     await page.getByRole('radio', { name: /Anual/ }).check({ force: true });
-    guardado = page.waitForResponse((r) => r.url().includes('categoria=PAQUETE_PLAN'));
+    guardado = page.waitForResponse((r) => r.url().endsWith('/api/v1/clientes/me') && r.request().method() === 'PATCH');
     await page.getByRole('button', { name: 'Guardar cambios' }).click();
-    expect((await guardado).status()).toBe(204);
+    const plan = await guardado;
+    expect(plan.status()).toBe(200);
+    expect(Object.keys(plan.request().postDataJSON()).sort()).toEqual(['idPaquete', 'idPlan']);
 
     // PAGO: exige reescribir la tarjeta completa (D-22).
     await page.getByRole('tab', { name: 'Dirección y tarjeta' }).click();
@@ -32,9 +40,11 @@ test.describe('CU-CLI-03 Modificar perfil', () => {
     await page.getByLabel('Número de tarjeta').fill('5555555555554444');
     await page.getByLabel('Vencimiento').fill('11/31');
     await page.getByLabel('Código de seguridad').fill('321');
-    guardado = page.waitForResponse((r) => r.url().includes('categoria=PAGO'));
+    guardado = page.waitForResponse((r) => r.url().endsWith('/api/v1/clientes/me') && r.request().method() === 'PATCH');
     await page.getByRole('button', { name: 'Guardar cambios' }).click();
-    expect((await guardado).status()).toBe(204);
+    const pagoGuardado = await guardado;
+    expect(pagoGuardado.status()).toBe(200);
+    expect(Object.keys(pagoGuardado.request().postDataJSON())).toEqual(['datosPago']);
 
     // Persistido: se consulta por GET /clientes/me desde M-06.
     await page.goto('/cliente/perfil');
@@ -47,7 +57,7 @@ test.describe('CU-CLI-03 Modificar perfil', () => {
     await expect(perfil).toContainText(d.correo); // el correo no cambió
   });
 
-  test('FA: tarjeta ...0002 en la pestaña PAGO -> 422 bajo el campo y la tarjeta anterior se conserva', async ({ page }) => {
+  test('FA: tarjeta ...0002 en la pestaña PAGO -> validacion-pago la rechaza bajo el campo y la tarjeta anterior se conserva', async ({ page }) => {
     await registrarCliente(page);
     await page.goto('/cliente/perfil/editar');
     await page.getByRole('tab', { name: 'Dirección y tarjeta' }).click();
@@ -57,11 +67,11 @@ test.describe('CU-CLI-03 Modificar perfil', () => {
     await page.getByLabel('Número de tarjeta').fill(VISA_RECHAZADA_VALIDADOR);
     await page.getByLabel('Vencimiento').fill('11/31');
     await page.getByLabel('Código de seguridad').fill('321');
-    const guardado = page.waitForResponse((r) => r.url().includes('categoria=PAGO'));
+    const validacion = page.waitForResponse((r) => r.url().endsWith('/api/v1/clientes/me/validacion-pago'));
     await page.getByRole('button', { name: 'Guardar cambios' }).click();
-    const r = await guardado;
-    expect(r.status()).toBe(422);
-    expect(await r.json()).toMatchObject({ codigo: 'VALIDACION', campo: 'numeroTarjeta' });
+    const r = await validacion;
+    expect(r.status()).toBe(200);
+    expect((await r.json()).valido).toBe(false);
     await expect(page.locator('#numeroTarjeta-error')).toBeVisible();
     await page.goto('/cliente/perfil');
     await expect(principal(page)).toContainText('•••• 4242');

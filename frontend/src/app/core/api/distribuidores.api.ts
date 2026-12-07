@@ -1,14 +1,8 @@
-import { HttpClient, HttpParams } from '@angular/common/http';
+import { HttpClient } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
 import { Observable } from 'rxjs';
 import { environment } from '../../../environments/environment';
-import { DetalleDTO, DistribuidorDTO, ResumenDTO } from './dto';
-
-/** Cuerpo del 201 de `POST /distribuidores`. */
-export interface DistribuidorCreado {
-  id: number;
-  codigo: string;
-}
+import { DatosDistribuidor, ResultadoOperacion, ResultadoValidacion } from './dto';
 
 /** ServicioDistribuidores (permiso GESTIONAR_DISTRIBUIDORES). */
 @Injectable({ providedIn: 'root' })
@@ -16,29 +10,23 @@ export class DistribuidoresApi {
   private readonly http = inject(HttpClient);
   private readonly base = environment.apiBase;
 
-  /** `GET /distribuidores?filtro=` → `consultarBasico(DISTRIBUIDOR, filtro)`. */
-  listar(filtro = ''): Observable<ResumenDTO[]> {
-    const params = filtro ? new HttpParams().set('filtro', filtro) : undefined;
-    return this.http.get<ResumenDTO[]>(`${this.base}/distribuidores`, { params });
+  /** `POST /distribuidores/validacion` → `validarDistribuidor`. */
+  validarDistribuidor(datos: DatosDistribuidor): Observable<ResultadoValidacion> {
+    return this.http.post<ResultadoValidacion>(`${this.base}/distribuidores/validacion`, datos);
   }
 
-  /** `GET /distribuidores/{id}` → `consultarDetalle(DISTRIBUIDOR, id)`. */
-  detalle(id: number): Observable<DetalleDTO> {
-    return this.http.get<DetalleDTO>(`${this.base}/distribuidores/${id}`);
+  /** `POST /distribuidores` → `crearDistribuidor`; 201, `idGenerado` es el id (el código se ve en el detalle). */
+  crearDistribuidor(datos: DatosDistribuidor): Observable<ResultadoOperacion> {
+    return this.http.post<ResultadoOperacion>(`${this.base}/distribuidores`, datos);
   }
 
-  /** `POST /distribuidores` → `crearDistribuidor(datos)`; 201 `{ id, codigo }` (RN-15). */
-  crear(datos: DistribuidorDTO): Observable<DistribuidorCreado> {
-    return this.http.post<DistribuidorCreado>(`${this.base}/distribuidores`, datos);
+  /** `PUT /distribuidores/{id}` → `modificarDistribuidor`. */
+  modificarDistribuidor(id: number, datos: DatosDistribuidor): Observable<ResultadoOperacion> {
+    return this.http.put<ResultadoOperacion>(`${this.base}/distribuidores/${id}`, datos);
   }
 
-  /** `PUT /distribuidores/{id}` → `modificarDistribuidor`; 204. */
-  modificar(id: number, datos: DistribuidorDTO): Observable<void> {
-    return this.http.put<void>(`${this.base}/distribuidores/${id}`, datos);
-  }
-
-  /** `DELETE /distribuidores/{id}` → `eliminarDistribuidor` (baja lógica); 204. */
-  eliminar(id: number): Observable<void> {
-    return this.http.delete<void>(`${this.base}/distribuidores/${id}`);
+  /** `DELETE /distribuidores/{id}` → `eliminarDistribuidor` (baja lógica). */
+  eliminarDistribuidor(id: number): Observable<ResultadoOperacion> {
+    return this.http.delete<ResultadoOperacion>(`${this.base}/distribuidores/${id}`);
   }
 }

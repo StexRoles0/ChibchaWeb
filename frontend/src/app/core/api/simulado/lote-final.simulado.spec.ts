@@ -2,13 +2,13 @@ import { HttpClient, provideHttpClient, withInterceptors } from '@angular/common
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { firstValueFrom, Observable } from 'rxjs';
-import { ClientesApi } from '../clientes.api';
+import { erroresInterceptor } from '../../interceptores';
+import { camposDeDetalle, filasDe, valoresDe } from '../../resultados';
 import { ConsultasApi } from '../consultas.api';
 import { ContingenciaApi } from '../contingencia.api';
 import { DominiosApi } from '../dominios.api';
 import { MigracionApi } from '../migracion.api';
 import { SoporteApi } from '../soporte.api';
-import { erroresInterceptor } from '../../interceptores';
 import { reiniciarSimulado } from './almacen';
 import { abrirSesionCliente } from './estado';
 import { fijarUsuarioSimulado } from './sesiones';
@@ -19,7 +19,7 @@ const falla = async (p: Promise<unknown>) => {
   try {
     await p;
   } catch (e) {
-    return e as { estado: number; codigo: string; campo?: string; mensaje: string };
+    return e as { estado: number; codigo: string; mensaje: string };
   }
   throw new Error('debía fallar');
 };
@@ -41,231 +41,233 @@ function preparar(usuario: 'cliente' | 'soporte' | 'admin' | 'gestion') {
   TestBed.inject(HttpClient);
 }
 
-describe('modo simulado · dominios (CU-DOM-01/02)', () => {
+describe('modo simulado · dominios (CU-DOM-01/02, D-19: registrar y luego enviar)', () => {
   let api: DominiosApi;
   beforeEach(() => {
     preparar('cliente');
     api = TestBed.inject(DominiosApi);
   });
 
-  it('lista las solicitudes sembradas del cliente, la más reciente primero', async () => {
-    const l = await w(api.solicitudes());
-    expect(l.map((s) => s.titulo)).toEqual([
-      'cafedeboyaca.net',
-      'tostadoresboyaca.co',
-      'cafedeboyaca.com',
-    ]);
-    expect(l.map((s) => s.estado)).toEqual(['REGISTRADA', 'FALLIDA', 'ENVIADA']);
+  it('validarSolicitud: RN-16 formato inválido, 64 caracteres y extensión no admitida', async () => {
+    const e = async (nombre: string, extension = '.com') =>
+      (await w(api.validarSolicitud({ nombre, extension: extension as '.com' }))).errores.map(
+        (x) => x.split(':')[0],
+      );
+    expect(await e('cafe-de-boyaca')).toEqual([]);
+    expect(await e('-cafe')).toEqual(['nombre']);
+    expect(await e('a'.repeat(64))).toEqual(['nombre']);
+    expect(await e('')).toEqual(['nombre']);
+    expect(await e('cafe', '.xyz')).toEqual(['extension']);
   });
 
-  it('POST encadena registrar y enviar: 201 con estado ENVIADA y aparece en la lista', async () => {
-    const r = await w(api.solicitar({ nombre: 'Mi-Tienda', extension: '.org' }));
-    expect(r.estado).toBe('ENVIADA');
-    expect((await w(api.solicitudes()))[0]).toMatchObject({
-      titulo: 'mi-tienda.org',
-      estado: 'ENVIADA',
-    });
+  it('registrar deja la solicitud REGISTRADA (201) y luego el envío dice si llegó al registrador', async () => {
+    const r = await w(api.registrarSolicitudDominio({ nombre: 'cafenuevo', extension: '.co' }));
+    expect(r).toMatchObject({ exito: true, enContingencia: false });
+    expect(r.idGenerado).toBeGreaterThan(0);
+    const envio = await w(
+      api.generarYEnviarSolicitudXML({ nombre: 'cafenuevo', extension: '.co' }),
+    );
+    expect(envio.exito).toBe(true);
+    expect(envio.xmlGenerado).toContain('<nombre>cafenuevo</nombre>');
+    expect(envio.solicitud).toMatchObject({ nombre: 'cafenuevo', extension: '.co' });
   });
 
-  it('un dominio que contiene "rechazo" lo rechaza el registrador: 201 con FALLIDA', async () => {
-    const r = await w(api.solicitar({ nombre: 'tienda-rechazo', extension: '.co' }));
-    expect(r.estado).toBe('FALLIDA');
+  it('un dominio que contiene "rechazo" lo rechaza el registrador: exito=false con causa (PENDIENTE_REENVIO)', async () => {
+    await w(api.registrarSolicitudDominio({ nombre: 'rechazo1', extension: '.com' }));
+    const envio = await w(
+      api.generarYEnviarSolicitudXML({ nombre: 'rechazo1', extension: '.com' }),
+    );
+    expect(envio.exito).toBe(false);
+    expect(envio.causa).toBeTruthy();
   });
 
-  it('RN-16: formato inválido, 64 caracteres y extensión no admitida son 422 con campo', async () => {
-    for (const nombre of ['-tienda', 'tienda-', 'tien da', 'ñandú', 'a'.repeat(64), '']) {
-      const e = await falla(w(api.solicitar({ nombre, extension: '.com' })));
-      expect([e.estado, e.codigo, e.campo]).toEqual([422, 'VALIDACION', 'nombre']);
-    }
-    await w(api.solicitar({ nombre: 'a'.repeat(63), extension: '.com' }));
-    const e = await falla(w(api.solicitar({ nombre: 'ok', extension: '.xyz' as never })));
-    expect(e.campo).toBe('extension');
+  it('registrar con datos inválidos es exito=false (no un 4xx)', async () => {
+    const r = await w(api.registrarSolicitudDominio({ nombre: '-mal', extension: '.com' }));
+    expect(r.exito).toBe(false);
   });
 
-  it('con contingencia forzada responde 503 CONTINGENCIA y deja el evento en el respaldo', async () => {
+  it('con contingencia forzada responde 202 con enContingencia=true', async () => {
     localStorage.setItem('chibchaweb.simulado.falla', 'contingencia');
-    const e = await falla(w(api.solicitar({ nombre: 'tienda', extension: '.com' })));
-    expect([e.estado, e.codigo]).toEqual([503, 'CONTINGENCIA']);
-    localStorage.setItem('chibchaweb.simulado.falla', '');
-    fijarUsuarioSimulado('admin');
-    const p = await w(TestBed.inject(ContingenciaApi).pendientes());
-    expect(p.length).toBe(4);
-    expect(p[3].titulo).toBe('Solicitud de dominio enviada');
+    const r = await w(api.registrarSolicitudDominio({ nombre: 'cafe', extension: '.com' }));
+    expect(r).toMatchObject({ exito: true, enContingencia: true });
   });
 
   it('un empleado no puede usar los dominios (403)', async () => {
-    fijarUsuarioSimulado('soporte');
-    expect((await falla(w(api.solicitudes()))).estado).toBe(403);
+    TestBed.resetTestingModule();
+    preparar('gestion');
+    api = TestBed.inject(DominiosApi);
+    expect(
+      (await falla(w(api.validarSolicitud({ nombre: 'cafe', extension: '.com' })))).estado,
+    ).toBe(403);
   });
 });
 
-describe('modo simulado · soporte (CU-SOP-01/02/03)', () => {
-  beforeEach(() => preparar('cliente'));
-
-  it('el cliente ve sus sitios y sus tickets (P-06, consultarMisTickets)', async () => {
-    const sitios = await w(TestBed.inject(ClientesApi).sitios());
-    expect(sitios[0].titulo).toBe('cafedeboyaca.chibchaweb.com');
-    const mios = await w(TestBed.inject(SoporteApi).mios());
-    expect(mios.map((t) => t.id)).toEqual([1042, 1038, 991]);
-    expect(mios[0]).toMatchObject({
-      titulo: 'RENDIMIENTO',
-      subtitulo: 'Soporte',
-      estado: 'ABIERTO',
-    });
+describe('modo simulado · soporte (CU-SOP-01)', () => {
+  let api: SoporteApi;
+  beforeEach(() => {
+    preparar('cliente');
+    api = TestBed.inject(SoporteApi);
   });
 
-  it('registra un ticket ABIERTO en el nivel 1, con sitio propio o sin sitio', async () => {
-    const api = TestBed.inject(SoporteApi);
-    const sitios = await w(TestBed.inject(ClientesApi).sitios());
-    const { id } = await w(
-      api.crear({ categoria: 'CORREO', descripcion: 'No llega', idSitio: sitios[0].id }),
+  it('registrarTicket crea un ticket ABIERTO en el nivel 1 y devuelve el número en idGenerado', async () => {
+    const r = await w(
+      api.registrarTicket({ categoria: 'CORREO', descripcion: 'No llegan correos' }),
     );
-    await w(api.crear({ categoria: 'OTRA', descripcion: 'Sin sitio' }));
-    const mios = await w(api.mios());
-    expect(mios.length).toBe(5);
-    expect(mios.find((t) => t.id === id)).toMatchObject({
-      subtitulo: 'Soporte',
-      estado: 'ABIERTO',
-    });
+    expect(r).toMatchObject({ exito: true, enContingencia: false });
+    const num = r.idGenerado!;
+    fijarUsuarioSimulado('soporte');
+    const d = camposDeDetalle(
+      (await w(TestBed.inject(ConsultasApi).consultarDetalle('TICKET', num))).detalleRegistro,
+    );
+    expect(d).toMatchObject({ categoria: 'CORREO', estado: 'ABIERTO', nivel: 'Soporte' });
+    expect(d['reportante']).toContain('Steven');
+    expect('sitio' in d).toBe(false);
   });
 
-  it('422 por campo: sin categoría, sin descripción o con un sitio ajeno', async () => {
-    const api = TestBed.inject(SoporteApi);
-    expect((await falla(w(api.crear({ categoria: '', descripcion: 'x' })))).campo).toBe(
-      'categoria',
-    );
-    expect((await falla(w(api.crear({ categoria: 'OTRA', descripcion: '  ' })))).campo).toBe(
-      'descripcion',
-    );
-    const e = await falla(w(api.crear({ categoria: 'OTRA', descripcion: 'x', idSitio: 999 })));
-    expect([e.estado, e.codigo, e.campo]).toEqual([422, 'REGLA_NEGOCIO', 'idSitio']);
+  it('validarTicket: errores "campo: mensaje" sin categoría o sin descripción', async () => {
+    const v = await w(api.validarTicket({ categoria: 'CORREO', descripcion: '  ' }));
+    expect(v.errores.map((e) => e.split(':')[0])).toEqual(['descripcion']);
+    const ok = await w(api.validarTicket({ categoria: 'OTRA', descripcion: 'x' }));
+    expect(ok.valido).toBe(true);
+    const r = await w(api.registrarTicket({ categoria: 'CORREO', descripcion: '' }));
+    expect(r.exito).toBe(false);
   });
 
   it('el cliente no puede ver la bandeja (403)', async () => {
-    expect((await falla(w(TestBed.inject(SoporteApi).diarios('2026-11-16')))).estado).toBe(403);
+    expect((await falla(w(api.consultarTicketsDiario('2026-11-01')))).estado).toBe(403);
   });
 });
 
-describe('modo simulado · bandeja de soporte', () => {
+describe('modo simulado · bandeja de soporte (CU-SOP-02/03)', () => {
   let api: SoporteApi;
+  let consultas: ConsultasApi;
   const hoy = () => {
     const h = new Date();
     return `${h.getFullYear()}-${String(h.getMonth() + 1).padStart(2, '0')}-${String(h.getDate()).padStart(2, '0')}`;
   };
+  const ids = async (fecha = hoy()) =>
+    filasDe(await w(api.consultarTicketsDiario(fecha))).map((f) => Number(f[0]));
   beforeEach(() => {
     preparar('soporte');
     api = TestBed.inject(SoporteApi);
+    consultas = TestBed.inject(ConsultasApi);
   });
 
-  it('RN-24: creados hoy más todos los abiertos o escalados, del más reciente al más antiguo', async () => {
-    const l = await w(api.diarios(hoy()));
-    expect(l.map((t) => t.id)).toEqual([1042, 1041, 1038, 1035, 1029]);
-    expect(l.some((t) => t.estado === 'RESUELTO')).toBe(false);
+  it('RN-31: creados hoy más todos los abiertos o escalados, formato `id|categoria|nivel|estado|fechaCreacion`', async () => {
+    const r = await w(api.consultarTicketsDiario(hoy()));
+    expect(r.exito).toBe(true);
+    const filas = filasDe(r);
+    expect(filas[0].length).toBe(5);
+    expect(filas.map((f) => f[0])).toEqual(['1042', '1041', '1038', '1035', '1029']);
+    expect(filas[0].slice(1, 4)).toEqual(['RENDIMIENTO', 'Soporte', 'ABIERTO']);
   });
 
-  it('una fecha con resueltos creados ese día los incluye y una fecha mal escrita es 422', async () => {
+  it('una fecha con resueltos creados ese día los incluye; una fecha mal escrita es exito=false', async () => {
     const d = new Date();
     d.setDate(d.getDate() - 6);
-    const f = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    expect((await w(api.diarios(f))).map((t) => t.id)).toContain(1020);
-    expect((await falla(w(api.diarios('ayer')))).campo).toBe('fecha');
+    const dia = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    expect(await ids(dia)).toContain(1020);
+    expect(await ids()).not.toContain(1020);
+    const mala = await w(api.consultarTicketsDiario('2026-13-99'));
+    expect(mala.exito).toBe(false);
+    expect(mala.mensaje).toBeTruthy();
   });
 
-  it('detalle con claves fijas y 404 si no existe', async () => {
-    const d = await w(api.detalle(1038));
-    expect(d.campos.map((c) => c.split(':')[0])).toEqual([
-      'categoria',
-      'estado',
-      'nivel',
-      'reportante',
-      'sitio',
-      'fechaCreacion',
-      'descripcion',
-      'movimiento',
-    ]);
-    expect((await falla(w(api.detalle(7)))).estado).toBe(404);
-  });
-
-  it('GET /consultas/TICKET reutiliza los mismos datos', async () => {
-    const c = TestBed.inject(ConsultasApi);
-    expect((await w(c.basico('TICKET', 'caché'))).length).toBe(0);
-    expect((await w(c.basico('TICKET', '1041'))).map((t) => t.id)).toEqual([1041]);
-    expect((await w(c.detalle('TICKET', 1042))).titulo).toBe('Ticket #1042');
-  });
-
-  it('escalar sube de nivel, deja un movimiento y exige observación (422)', async () => {
-    expect((await falla(w(api.enrutar(1042, { escalar: true, observacion: ' ' })))).campo).toBe(
-      'observacion',
+  it('detalle con claves fijas (sin sitio), movimientos repetidos y 404 si no existe', async () => {
+    const d = await w(consultas.consultarDetalle('TICKET', 1029));
+    expect(d.detalleRegistro.map((l) => l.split(':')[0]).filter((k) => k !== 'movimiento')).toEqual(
+      ['categoria', 'estado', 'nivel', 'reportante', 'fechaCreacion', 'descripcion'],
     );
-    await w(api.enrutar(1042, { escalar: true, observacion: 'Revisar caché' }));
-    const d = await w(api.detalle(1042));
-    expect(d.campos).toContain('estado: ESCALADO');
-    expect(d.campos).toContain('nivel: Gestión');
-    expect(
-      d.campos.some(
-        (c) =>
-          c.startsWith('movimiento:') && c.includes('|Ana Ruiz|ESCALADO|Gestión|Revisar caché'),
-      ),
-    ).toBe(true);
+    expect(valoresDe(d.detalleRegistro, 'movimiento').length).toBe(2);
+    expect((await falla(w(consultas.consultarDetalle('TICKET', 9999)))).estado).toBe(404);
   });
 
-  it('409 ESTADO_INVALIDO al escalar en el último nivel o un ticket resuelto; resolver sí se puede', async () => {
-    const ultimo = await falla(w(api.enrutar(1029, { escalar: true, observacion: 'x' })));
-    expect([ultimo.estado, ultimo.codigo]).toEqual([409, 'ESTADO_INVALIDO']);
-    const resuelto = await falla(w(api.enrutar(1020, { escalar: true, observacion: 'x' })));
-    expect(resuelto.estado).toBe(409);
-    await w(api.enrutar(1029, { escalar: false, observacion: 'Listo' }));
-    expect((await w(api.detalle(1029))).campos).toContain('estado: RESUELTO');
-    expect((await falla(w(api.enrutar(5, { escalar: false, observacion: 'x' })))).estado).toBe(404);
+  it('escalarTicket sube de nivel y deja un movimiento; exige observación (exito=false)', async () => {
+    const sin = await w(api.escalarTicket(1042, '  '));
+    expect(sin.exito).toBe(false);
+    const r = await w(api.escalarTicket(1042, 'Revisar caché'));
+    expect(r).toMatchObject({ exito: true });
+    expect(r.mensaje).toContain('Gestión');
+    const det = await w(consultas.consultarDetalle('TICKET', 1042));
+    const c = camposDeDetalle(det.detalleRegistro);
+    expect(c).toMatchObject({ estado: 'ESCALADO', nivel: 'Gestión' });
+    expect(valoresDe(det.detalleRegistro, 'movimiento')[0]).toMatch(
+      /\|ESCALADO\|Gestión\|Revisar caché$/,
+    );
+  });
+
+  it('último nivel o ticket resuelto: escalar es exito=false con mensaje; resolver sí se puede', async () => {
+    const ultimo = await w(api.escalarTicket(1029, 'Otra vez'));
+    expect(ultimo).toMatchObject({ exito: false });
+    expect(ultimo.mensaje).toContain('último nivel');
+    expect((await w(api.marcarResuelto(1029, 'Resuelto'))).exito).toBe(true);
+    const yaResuelto = await w(api.escalarTicket(1029, 'x'));
+    expect(yaResuelto).toMatchObject({ exito: false });
+    expect(yaResuelto.mensaje).toContain('resuelto');
   });
 
   it('un empleado de gestión no atiende tickets (403)', async () => {
-    fijarUsuarioSimulado('gestion');
-    expect((await falla(w(api.diarios(hoy())))).estado).toBe(403);
+    TestBed.resetTestingModule();
+    preparar('gestion');
+    api = TestBed.inject(SoporteApi);
+    expect((await falla(w(api.marcarResuelto(1042, 'x')))).estado).toBe(403);
   });
 });
 
-describe('modo simulado · migración (CU-MIG-01)', () => {
+describe('modo simulado · migración (CU-MIG-01, dos fases)', () => {
   let api: MigracionApi;
   beforeEach(() => {
     preparar('admin');
     api = TestBed.inject(MigracionApi);
   });
 
-  it('simula con válidos, inválidos y log "NIVEL|tipo|idLegado|mensaje"', async () => {
-    const r = await w(api.simular());
-    expect(r.validos + r.invalidos).toBe(r.entradas.length);
-    expect(r.invalidos).toBe(r.entradas.filter((e) => e.startsWith('ERROR|')).length);
-    expect(r.entradas.every((e) => e.split('|').length >= 4)).toBe(true);
-    expect(new Set(r.entradas.map((e) => e.split('|')[1]))).toEqual(
-      new Set(['CLIENTE', 'HOSTING', 'PAGO']),
+  it('simula (201) y el log trae válidos, inválidos y líneas "NIVEL|tipo|idLegado|mensaje"', async () => {
+    const s = await w(api.simularMigracion());
+    expect(s).toMatchObject({ exito: true });
+    expect(s.registrosLeidos).toBeGreaterThan(0);
+    const log = await w(api.generarLogSimulacion(s.idProceso));
+    expect(log.registrosInvalidos).toBe(log.entradas.filter((e) => e.startsWith('ERROR|')).length);
+    expect(log.registrosValidos + log.registrosInvalidos).toBe(s.registrosLeidos);
+    expect(log.entradas.some((e) => e.startsWith('ADVERTENCIA|'))).toBe(true);
+    expect(log.entradas[0].split('|').length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('ejecutar una simulación da EJECUTADA y el reporte final; ejecutar otra vez no se puede (RN-33)', async () => {
+    const s = await w(api.simularMigracion());
+    const r = await w(api.ejecutarMigracion(s.idProceso));
+    expect(r).toMatchObject({ exito: true, estado: 'EJECUTADA' });
+    const rep = await w(api.generarReporteFinal(s.idProceso));
+    expect(rep).toMatchObject({ idProceso: s.idProceso });
+    expect(rep.clientesMigrados + rep.suscripcionesMigradas + rep.pagosMigrados).toBe(
+      r.registrosMigrados,
     );
+    expect(rep.fechaFin).toBeTruthy();
+    expect((await w(api.ejecutarMigracion(s.idProceso))).exito).toBe(false);
   });
 
-  it('confirmar una simulación la ejecuta; confirmar otra vez es 409 (RN-25)', async () => {
-    const { idProceso } = await w(api.simular());
-    expect((await w(api.confirmar(idProceso))).estado).toBe('EJECUTADA');
-    const e = await falla(w(api.confirmar(idProceso)));
-    expect([e.estado, e.codigo]).toEqual([409, 'ESTADO_INVALIDO']);
-    expect((await falla(w(api.cancelar(idProceso)))).estado).toBe(409);
-  });
-
-  it('si una escritura falla, el proceso queda REVERTIDA (RN-27)', async () => {
-    const { idProceso } = await w(api.simular());
+  it('si una escritura falla, el proceso queda REVERTIDA con causa y no hay reporte (RN-34)', async () => {
     localStorage.setItem('chibchaweb.simulado.falla', 'migracion');
-    expect((await w(api.confirmar(idProceso))).estado).toBe('REVERTIDA');
+    const s = await w(api.simularMigracion());
+    const r = await w(api.ejecutarMigracion(s.idProceso));
+    expect(r).toMatchObject({ exito: false, estado: 'REVERTIDA', registrosMigrados: 0 });
+    expect(r.causa).toBeTruthy();
+    expect((await w(api.generarLogSimulacion(s.idProceso))).entradas.at(-1)).toMatch(/^ERROR\|/);
+    expect((await falla(w(api.generarReporteFinal(s.idProceso)))).estado).toBe(404);
   });
 
-  it('cancelar una simulación la deja CANCELADA y ya no se confirma; un proceso inexistente es 404', async () => {
-    const { idProceso } = await w(api.simular());
-    expect((await w(api.cancelar(idProceso))).estado).toBe('CANCELADA');
-    expect((await falla(w(api.confirmar(idProceso)))).estado).toBe(409);
-    expect((await falla(w(api.confirmar(99)))).estado).toBe(404);
+  it('cancelar deja CANCELADA y ya no se ejecuta; un proceso inexistente es 404', async () => {
+    const s = await w(api.simularMigracion());
+    expect((await w(api.cancelarMigracion(s.idProceso))).exito).toBe(true);
+    expect((await w(api.ejecutarMigracion(s.idProceso))).exito).toBe(false);
+    expect((await w(api.cancelarMigracion(s.idProceso))).exito).toBe(false);
+    expect((await falla(w(api.generarLogSimulacion(999)))).estado).toBe(404);
   });
 
   it('sin la operación MIGRAR_DATOS es 403', async () => {
-    fijarUsuarioSimulado('gestion');
-    expect((await falla(w(api.simular()))).estado).toBe(403);
+    TestBed.resetTestingModule();
+    preparar('gestion');
+    api = TestBed.inject(MigracionApi);
+    expect((await falla(w(api.simularMigracion()))).estado).toBe(403);
   });
 });
 
@@ -276,34 +278,31 @@ describe('modo simulado · contingencia (RT04)', () => {
     api = TestBed.inject(ContingenciaApi);
   });
 
-  it('lista los tres eventos pendientes con tipo y algoritmo', async () => {
-    const p = await w(api.pendientes());
-    expect(p.map((e) => [e.titulo, e.subtitulo])).toEqual([
-      ['Suscripcion.registrar_pago', 'AES'],
-      ['SolicitudDominio.insertar', 'AES'],
-      ['Comision.registrar_cheque', 'ChaCha20'],
-    ]);
-  });
-
-  it('acepta los cuatro algoritmos y rechaza otro con 422 en `nombre`', async () => {
-    for (const a of ['AES', 'ChaCha20', 'Camellia', 'Twofish'] as const) {
-      await w(api.cambiarAlgoritmo(a));
+  it('acepta los cuatro algoritmos; otro es exito=false', async () => {
+    for (const n of ['AES', 'ChaCha20', 'Camellia', 'Twofish'] as const) {
+      const r = await w(api.cambiarAlgoritmoCifrado(n));
+      expect(r.exito).toBe(true);
+      expect(r.mensaje).toContain(n);
     }
-    const e = await falla(w(api.cambiarAlgoritmo('DES' as never)));
-    expect([e.estado, e.campo]).toEqual([422, 'nombre']);
+    const otro = await w(api.cambiarAlgoritmoCifrado('DES' as never));
+    expect(otro.exito).toBe(false);
   });
 
-  it('sincronizar vacía el respaldo; con la base caída es 503 y no lo vacía (RN-30)', async () => {
+  it('sincronizar dice cuántos eventos reinsertó y vacía el respaldo; con la base caída no lo vacía (RN-37)', async () => {
+    const r = await w(api.sincronizarRespaldo());
+    expect(r).toMatchObject({ exito: true });
+    expect(r.mensaje).toContain('3 eventos');
+    expect((await w(api.sincronizarRespaldo())).mensaje).toContain('No había eventos');
+
     localStorage.setItem('chibchaweb.simulado.falla', 'contingencia');
-    expect((await falla(w(api.sincronizar()))).codigo).toBe('CONTINGENCIA');
-    expect((await w(api.pendientes())).length).toBe(3);
-    localStorage.setItem('chibchaweb.simulado.falla', '');
-    expect(await w(api.sincronizar())).toEqual({ sincronizados: 3 });
-    expect(await w(api.pendientes())).toEqual([]);
+    const caida = await w(api.sincronizarRespaldo());
+    expect(caida.exito).toBe(false);
   });
 
   it('solo con GESTIONAR_CONTINGENCIA (403 para gestión)', async () => {
-    fijarUsuarioSimulado('gestion');
-    expect((await falla(w(api.pendientes()))).estado).toBe(403);
+    TestBed.resetTestingModule();
+    preparar('gestion');
+    api = TestBed.inject(ContingenciaApi);
+    expect((await falla(w(api.sincronizarRespaldo()))).estado).toBe(403);
   });
 });

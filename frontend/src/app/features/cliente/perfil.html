@@ -16,32 +16,35 @@
     <div class="datos">
       <section class="tarjeta" aria-labelledby="t-personales">
         <h2 id="t-personales">Datos personales</h2>
-        <dl>
-          <dt>Nombre</dt>
-          <dd>{{ p.nombre }}</dd>
-          <dt>Correo</dt>
-          <dd>{{ p.correo }}</dd>
-          <dt>Teléfono</dt>
-          <dd>{{ p.telefono }}</dd>
-          <dt>Residencia</dt>
-          <dd>{{ p.lineaResidencia }}, {{ p.ciudadResidencia }}</dd>
-          <dt>Distribuidor</dt>
-          <dd>{{ p.distribuidor || 'Sin distribuidor' }}</dd>
-        </dl>
+        @if (p.datosPersonales; as d) {
+          <dl>
+            <dt>Nombre</dt>
+            <dd>{{ d.nombre }}</dd>
+            <dt>Correo</dt>
+            <dd>{{ d.correo }}</dd>
+            <dt>Teléfono</dt>
+            <dd>{{ d.telefono }}</dd>
+            <dt>Residencia</dt>
+            <dd>{{ d.lineaResidencia }}, {{ d.ciudadResidencia }}</dd>
+          </dl>
+        }
       </section>
       <section class="tarjeta" aria-labelledby="t-hospedaje">
         <h2 id="t-hospedaje">Hospedaje y pago</h2>
         <dl>
-          <dt>Sitio</dt>
-          <dd>{{ p.sitio }}</dd>
           <dt>Plataforma</dt>
-          <dd>{{ plataforma(p.plataforma) }}</dd>
+          <dd>{{ plataforma(p.datosPersonales?.plataforma ?? '') }}</dd>
           <dt>Paquete</dt>
-          <dd>{{ p.paquete }}</dd>
+          <dd>{{ store.paquete()?.nombre ?? '—' }}</dd>
           <dt>Plan</dt>
-          <dd>{{ p.plan }}</dd>
-          <dt>Medio de pago</dt>
-          <dd>{{ p.tarjeta }} · vence {{ vencimiento(p.vencimiento) }}</dd>
+          <dd>{{ textoPlan() }}</dd>
+          @if (p.datosPago; as pago) {
+            <dt>Medio de pago</dt>
+            <dd>
+              {{ pago.franquicia }} {{ pago.numeroTarjeta }} · vence
+              {{ vencimiento(pago.vencimiento) }}
+            </dd>
+          }
         </dl>
       </section>
     </div>
@@ -74,27 +77,45 @@
     titulo="Eliminar tu cuenta"
     textoConfirmar="Eliminar mi cuenta"
     [peligro]="true"
-    [deshabilitado]="!confirmado()"
+    [deshabilitado]="!verificado()"
     [ocupado]="ocupado()"
     (confirmar)="eliminar()"
     (cancelar)="cancelarEliminar()"
   >
     <p class="aviso advertencia">
-      Tu perfil quedará inactivo, se suspenderá tu hospedaje y perderás el acceso. Esta acción no se
-      puede deshacer desde la aplicación.
+      Tu perfil quedará inactivo, tu suscripción se cancelará y perderás el acceso. Esta acción no
+      se puede deshacer desde la aplicación.
     </p>
     @if (errorEliminar(); as e) {
       <p class="aviso error" role="alert">{{ e }}</p>
     }
     <div class="campo">
-      <label for="correo-confirmacion">Escribe tu correo para confirmar</label>
-      <input
-        id="correo-confirmacion"
-        type="email"
-        autocomplete="off"
-        data-foco-inicial
-        [formControl]="correoConfirmacion"
-      />
+      <label for="correo-confirmacion">Escribe tu correo registrado para confirmar</label>
+      <div class="fila-verificar">
+        <input
+          id="correo-confirmacion"
+          type="email"
+          autocomplete="off"
+          data-foco-inicial
+          [formControl]="correoConfirmacion"
+          [attr.aria-describedby]="'ayuda-correo'"
+        />
+        <button
+          type="button"
+          class="boton secundario"
+          [disabled]="verificando() || !correoConfirmacion.value.trim()"
+          (click)="verificar()"
+        >
+          {{ verificando() ? 'Verificando…' : 'Verificar' }}
+        </button>
+      </div>
+      @if (verificado()) {
+        <p class="exito-texto" role="status" id="ayuda-correo">✓ Correo verificado.</p>
+      } @else if (errorCorreo(); as e) {
+        <p class="error" role="alert" id="ayuda-correo">{{ e }}</p>
+      } @else {
+        <p class="ayuda" id="ayuda-correo">Debe coincidir con el correo de tu cuenta.</p>
+      }
     </div>
   </app-dialogo-confirmacion>
 }

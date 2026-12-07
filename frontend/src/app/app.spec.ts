@@ -13,11 +13,11 @@ describe('App', () => {
   });
 
   it('muestra el banner cuando hay contingencia', async () => {
-    TestBed.inject(ContingenciaStore).activar();
+    TestBed.inject(ContingenciaStore).noDisponible();
     const fixture = TestBed.createComponent(App);
     await fixture.whenStable();
     expect((fixture.nativeElement as HTMLElement).querySelector('.banner')?.textContent).toContain(
-      'modo contingencia',
+      'Servicio no disponible, intenta más tarde.',
     );
   });
 });

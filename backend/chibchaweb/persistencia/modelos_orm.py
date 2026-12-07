@@ -140,6 +140,9 @@ class DistribuidorOrm(models.Model):
     usuario = _uno_a_uno_pk(UsuarioOrm, "distribuidor")
     documento = models.CharField(max_length=20)
     codigo = models.CharField(max_length=20)
+    categoria = models.CharField(max_length=10)
+    intentos_liquidacion = models.SmallIntegerField()
+    fecha_proxima_liquidacion = models.DateField()
 
     class Meta:
         managed = False
@@ -226,7 +229,6 @@ class ClienteOrm(models.Model):
 class SitioWebOrm(models.Model):
     id = models.AutoField(primary_key=True)
     subdominio = models.CharField(max_length=120)
-    dominio_propio = models.CharField(max_length=255, null=True)
     plataforma = models.CharField(max_length=10)
 
     class Meta:
@@ -244,7 +246,9 @@ class SuscripcionOrm(models.Model):
     plan = _fk(PlanPagoOrm, "id_plan")
     fecha_inicio = models.DateField()
     fecha_corte = models.DateField()
-    activa = models.BooleanField()
+    estado = models.CharField(max_length=12)
+    intentos_fallidos = models.SmallIntegerField()
+    fecha_proximo_intento = models.DateField(null=True)
 
     class Meta:
         managed = False
@@ -312,7 +316,7 @@ class SolicitudDominioOrm(models.Model):
     extension = models.CharField(max_length=20)
     fecha_solicitud = MarcaTemporal()
     fecha_envio = MarcaTemporal(null=True)
-    estado = models.CharField(max_length=12)
+    estado = models.CharField(max_length=17)
 
     class Meta:
         managed = False

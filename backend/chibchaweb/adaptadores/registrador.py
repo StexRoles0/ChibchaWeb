@@ -9,7 +9,7 @@ from chibchaweb.dominio.integraciones import RegistradorDominio
 
 
 class AdaptadorRegistradorDominio(RegistradorDominio):
-    """Transmite el XML de la solicitud (``POST`` ``application/xml``). Falla si la red o el registrador fallan."""
+    """Transmite el XML de la solicitud (``POST`` ``application/xml``) y traduce la respuesta a verdadero o falso."""
 
     def __init__(self, url_registrador: str, cliente_http: httpx.Client | None = None):
         self._url_registrador = exigir_url_https(url_registrador, "urlRegistrador")
@@ -19,10 +19,14 @@ class AdaptadorRegistradorDominio(RegistradorDominio):
     def url_registrador(self) -> str:
         return self._url_registrador
 
-    def enviar(self, documento: str) -> None:
-        respuesta = self._http.post(
-            self._url_registrador,
-            content=documento.encode("utf-8"),
-            headers={"Content-Type": "application/xml; charset=utf-8"},
-        )
-        respuesta.raise_for_status()
+    def enviar(self, documento: str) -> bool:
+        """``True`` si el registrador recibió el documento; ``False`` ante falla de red, tiempo de espera o rechazo."""
+        try:
+            respuesta = self._http.post(
+                self._url_registrador,
+                content=documento.encode("utf-8"),
+                headers={"Content-Type": "application/xml; charset=utf-8"},
+            )
+        except httpx.HTTPError:
+            return False
+        return respuesta.is_success

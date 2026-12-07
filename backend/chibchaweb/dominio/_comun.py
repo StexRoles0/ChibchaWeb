@@ -5,6 +5,7 @@ No forma parte del modelo; ningún otro paquete debe importarlo.
 
 from __future__ import annotations
 
+import calendar
 import re
 from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
@@ -27,6 +28,16 @@ def ahora() -> datetime:
 def hoy() -> date:
     """Fecha actual en America/Bogota."""
     return ahora().date()
+
+
+def sumar_meses(fecha: date, meses: int, dia_ancla: int | None = None) -> date:
+    """Suma meses a una fecha anclada a ``dia_ancla`` (por omisión, el día de ``fecha``).
+
+    Si el día no existe en el mes destino usa el último día, sin arrastrar el ajuste al mes siguiente.
+    """
+    total = fecha.month - 1 + meses
+    anio, mes = fecha.year + total // 12, total % 12 + 1
+    return date(anio, mes, min(dia_ancla or fecha.day, calendar.monthrange(anio, mes)[1]))
 
 
 def redondear(monto: Decimal) -> Decimal:

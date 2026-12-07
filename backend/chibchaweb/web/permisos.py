@@ -47,13 +47,13 @@ class TieneOperacionDeConsulta(BasePermission):
     def has_permission(self, request, view):
         if request.user is None:
             return False
-        operacion = _OPERACION_POR_TIPO.get(view.kwargs.get("tipo"))
-        # Un tipo desconocido pasa: el serializador lo rechaza con 400 SOLICITUD_INVALIDA.
+        operacion = _OPERACION_POR_TIPO.get((view.kwargs.get("tipo") or "").upper())
+        # Un tipo desconocido pasa: el servicio responde exito=false.
         return operacion is None or request.user.permite(operacion)
 
 
 class HayIdentidadPendiente(BasePermission):
-    """POST /auth/registro: solo con la identidad pendiente de un inicio de sesión (FA2 de AUTH-02)."""
+    """Registro: solo con la identidad pendiente de un inicio de sesión (FA2 de AUTH-02)."""
 
     def has_permission(self, request, view):
         return CLAVE_PENDIENTE in request.session

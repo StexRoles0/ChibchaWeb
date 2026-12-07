@@ -1,8 +1,8 @@
 import { Routes } from '@angular/router';
-import { operacion } from '../../core/guardas';
+import { operacion, rol } from '../../core/guardas';
 import { MigracionStore } from './migracion.store';
 
-/** M-18 a M-20. El estado de la migración vive mientras se está en el área de administración. */
+/** M-16 a M-20 (M-17, la bandeja, está en `/soporte`). El estado de la migración vive mientras se está en el área de administración. */
 export const ADMIN_ROUTES: Routes = [
   {
     path: '',
@@ -13,6 +13,12 @@ export const ADMIN_ROUTES: Routes = [
         pathMatch: 'full',
         canActivate: [operacion('MIGRAR_DATOS')],
         loadComponent: () => import('./inicio').then((m) => m.InicioAdmin),
+      },
+      {
+        // M-16: CU-CON-01/02 los usa el administrador.
+        path: 'consultas',
+        canActivate: [operacion('CONSULTAR_REGISTROS'), rol('Administrador')],
+        loadComponent: () => import('./consultas').then((m) => m.Consultas),
       },
       {
         path: 'migracion',

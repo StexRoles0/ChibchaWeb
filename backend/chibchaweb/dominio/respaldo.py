@@ -1,6 +1,6 @@
 """Respaldo y contingencia (RT04): gestor, estrategias de cifrado y medio de respaldo.
 
-Único módulo del dominio que puede usar ``cryptography``. Formato de cada algoritmo (D-07, D-20):
+Único módulo del dominio que puede usar ``cryptography``. Formato de cada algoritmo (D-07, I-20):
 ``base64(nonce ‖ cifrado ‖ tag)``. Camellia y Twofish usan Encrypt-then-MAC con HMAC-SHA256 y
 subclaves derivadas con HKDF-SHA256 de la clave de 32 bytes.
 """
@@ -192,7 +192,7 @@ class CifradoTwofish(AlgoritmoCifrado):
 
 
 class MedioRespaldo(ABC):
-    """Estrategia de almacenamiento de contingencia (Strategy)."""
+    """Medio donde se guarda el respaldo de contingencia; separa al gestor del medio concreto."""
 
     @abstractmethod
     def escribir(self, registro: str) -> None:
@@ -261,78 +261,103 @@ class ArchivoPlano(MedioRespaldo):
 
 
 class GestorContingencia:
-    """Coordina el respaldo cifrado cuando la BD no está disponible (RT04)."""
+    """Respalda en un medio las escrituras que fallan porque la BD no está disponible (RT04).
 
-    def __init__(self, algoritmos: list[AlgoritmoCifrado], algoritmo_activo: str, medio: MedioRespaldo):
-        if not algoritmos:
-            raise ValidacionError("algoritmos", "Se necesita al menos un algoritmo de cifrado")
-        nombres = [a.nombre() for a in algoritmos]
-        if len(set(nombres)) != len(nombres):
-            raise ValidacionError("algoritmos", "Hay algoritmos con el mismo nombre")
+    Mantiene solo la estrategia de cifrado activa (Strategy): el medio siempre queda cifrado con un único algoritmo
+    y su primera línea (la cabecera) guarda el nombre de ese algoritmo.
+    """
+
+    _CABECERA = "#ALGORITMO "
+
+    def __init__(self, algoritmo: AlgoritmoCifrado, medio: MedioRespaldo):
+        if algoritmo is None:
+            raise ValidacionError("algoritmo", "El algoritmo de cifrado es obligatorio")
         if medio is None:
             raise ValidacionError("medio", "El medio de respaldo es obligatorio")
-        self._algoritmos: list[AlgoritmoCifrado] = list(algoritmos)
-        self._algoritmo_activo = ""
+        self._algoritmo = algoritmo
         self._medio = medio
-        self.cambiar_algoritmo(algoritmo_activo)
 
     @property
-    def algoritmos(self) -> tuple[AlgoritmoCifrado, ...]:
-        return tuple(self._algoritmos)
-
-    @property
-    def algoritmo_activo(self) -> str:
-        return self._algoritmo_activo
+    def algoritmo(self) -> AlgoritmoCifrado:
+        return self._algoritmo
 
     @property
     def medio(self) -> MedioRespaldo:
         return self._medio
 
-    def cambiar_algoritmo(self, nombre: str) -> None:
-        """RN-29: activa uno de los algoritmos disponibles en tiempo de ejecución."""
-        self._algoritmo(nombre, "nombre")
-        self._algoritmo_activo = nombre
+    def cambiar_algoritmo(self, nuevo: AlgoritmoCifrado) -> bool:
+        """Activa ``nuevo`` y vuelve a cifrar con él los registros pendientes (RN-36); ``False`` si falla.
 
-    def cambiar_medio(self, medio: MedioRespaldo) -> None:
-        if medio is None:
-            raise ValidacionError("medio", "El medio de respaldo es obligatorio")
-        self._medio = medio
+        Si falla, el medio y el algoritmo activo quedan como estaban.
+        """
+        if nuevo is None:
+            return False
+        try:
+            _, cuerpo = self._leer()
+            originales = self._medio.leer_pendientes()
+            recifrados = [nuevo.cifrar(self._algoritmo.descifrar(linea)) for linea in cuerpo]
+            if recifrados:
+                self._reescribir([self._CABECERA + nuevo.nombre(), *recifrados], originales)
+        except Exception:
+            return False
+        self._algoritmo = nuevo
+        return True
 
-    def respaldar(self, tipo_evento: str, contenido: str) -> None:
-        """Escribe ``algoritmo|tipo_evento|cifrado(tipo_evento|contenido)`` con el algoritmo activo."""
+    def respaldar(self, tipo_evento: str, contenido: str) -> bool:
+        """Cifra ``tipo_evento|contenido`` con el algoritmo activo y lo escribe en el medio.
+
+        Devuelve ``False`` si el medio no está disponible (o quedó cifrado con otro algoritmo).
+        """
         tipo = (tipo_evento or "").strip()
-        if not tipo or any(c in tipo for c in "|\r\n"):
-            raise ValidacionError("tipoEvento", "El tipo de evento es obligatorio y no admite '|' ni saltos")
-        if not self._medio.disponible():
-            raise ReglaNegocioError("El medio de respaldo no está disponible")
-        algoritmo = self._algoritmo(self._algoritmo_activo, "algoritmoActivo")
-        # El tipo viaja también dentro del texto cifrado para que no se pueda alterar en la línea.
-        self._medio.escribir(f"{algoritmo.nombre()}|{tipo}|{algoritmo.cifrar(f'{tipo}|{contenido}')}")
+        if not tipo or "|" in tipo:
+            raise ValidacionError("tipoEvento", "El tipo de evento es obligatorio y no admite '|'")
+        try:
+            if not self._medio.disponible():
+                return False
+            cabecera, cuerpo = self._leer()
+            if cabecera is None and not cuerpo:
+                self._medio.escribir(self._CABECERA + self._algoritmo.nombre())
+            elif cabecera is not None and cabecera != self._algoritmo.nombre():
+                return False
+            self._medio.escribir(self._algoritmo.cifrar(f"{tipo}|{contenido}"))
+        except OSError:
+            return False
+        return True
 
     def recuperar_pendientes(self) -> list[str]:
-        """Descifra cada registro con el algoritmo que lo cifró (RN-29), en el orden escrito (RN-30).
+        """Lee y descifra los registros pendientes, en el orden escrito (RN-37).
 
-        Cada elemento devuelto tiene la forma ``tipo_evento|contenido`` (P-14).
+        Cada elemento devuelto tiene la forma ``tipo_evento|contenido``.
         """
-        pendientes = []
-        for linea in self._medio.leer_pendientes():
-            partes = linea.split("|", 2)
-            if len(partes) != 3:
-                raise ReglaNegocioError("Hay un registro de respaldo con formato inválido")
-            nombre, tipo, cifrado = partes
-            plano = self._algoritmo(nombre, "algoritmo").descifrar(cifrado)
-            tipo_interno, separador, _ = plano.partition("|")
-            if not separador or tipo_interno != tipo:
-                raise ReglaNegocioError("El tipo de evento del respaldo fue alterado")
-            pendientes.append(plano)
-        return pendientes
+        cabecera, cuerpo = self._leer()
+        if cabecera is not None and cabecera != self._algoritmo.nombre():
+            raise ReglaNegocioError(f"El respaldo está cifrado con {cabecera} y el algoritmo activo es otro")
+        return [self._algoritmo.descifrar(linea) for linea in cuerpo]
 
-    def confirmar_sincronizacion(self) -> None:
-        """Vacía el medio una vez sincronizado."""
+    def confirmar_sincronizacion(self) -> bool:
+        """Vacía el medio una vez sincronizado; ``False`` si falla."""
+        try:
+            self._medio.limpiar()
+        except OSError:
+            return False
+        return True
+
+    # --- auxiliares ---------------------------------------------------------------------------
+    def _leer(self) -> tuple[str | None, list[str]]:
+        """Separa la cabecera (algoritmo con que se cifró el medio) de los registros."""
+        lineas = self._medio.leer_pendientes()
+        if lineas and lineas[0].startswith(self._CABECERA):
+            return lineas[0][len(self._CABECERA) :], lineas[1:]
+        return None, lineas
+
+    def _reescribir(self, lineas: list[str], originales: list[str]) -> None:
+        """Reemplaza el contenido del medio; si algo falla a medias, deja de nuevo las líneas originales."""
         self._medio.limpiar()
-
-    def _algoritmo(self, nombre: str, campo: str) -> AlgoritmoCifrado:
-        for algoritmo in self._algoritmos:
-            if algoritmo.nombre() == nombre:
-                return algoritmo
-        raise ValidacionError(campo, f"El algoritmo {nombre!r} no está disponible")
+        try:
+            for linea in lineas:
+                self._medio.escribir(linea)
+        except Exception:
+            self._medio.limpiar()
+            for linea in originales:
+                self._medio.escribir(linea)
+            raise

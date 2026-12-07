@@ -19,7 +19,6 @@ from chibchaweb.persistencia.mapeadores.base import (
     a_fecha,
     a_json,
     actualizado,
-    con_contingencia,
     de_json,
     iso,
     traducir_fallas_de_lectura,
@@ -31,44 +30,40 @@ from chibchaweb.persistencia.modelos_orm import ChequeOrm, ClienteOrm, ComisionO
 
 @traducir_fallas_de_lectura
 class MapeadorComision(Mapeador[Comision], RepositorioComision):
-    """Respalda los cheques emitidos ante una caída de la BD (RT04)."""
+    """Respalda las liquidaciones y los cheques emitidos ante una caída de la BD (RT04)."""
+
+    _RAIZ = "Comision"
 
     def __init__(self, gestor: GestorContingencia):
-        super().__init__("comision")
-        self._gestor = gestor
-
-    @property
-    def gestor(self) -> GestorContingencia:
-        return self._gestor
+        super().__init__("comision", gestor)
 
     # --- Mapeador<Comision> ---------------------------------------------------------------------
     def insertar(self, objeto: Comision) -> int:
-        datos = self._a_datos(objeto, "insertar", con_ids=False)
-        respaldo = a_json(datos)
+        datos = self._a_datos(objeto, "insertar")
 
         def accion() -> int:
             traducir_unico(lambda: self._escribir_insertar(datos))
             return datos["id"]
 
-        id = con_contingencia(self._gestor, "Comision.insertar", lambda: respaldo, accion)
+        id = self._escribir("insertar", objeto, accion)
         objeto.id = id
         if objeto.cheque is not None and objeto.cheque.id is None:
             objeto.cheque.id = datos["cheque"]["id"]
         return id
 
-    def actualizar(self, objeto: Comision) -> None:
-        """Actualiza la comisión y marca sus pagos base. El cheque se escribe con ``registrar_cheque``."""
+    def actualizar(self, objeto: Comision) -> bool:
+        """Actualiza la comisión, marca sus pagos base y escribe el cheque si es nuevo."""
+        datos = self._a_datos(objeto, "actualizar")
+        try:
+            self._escribir("actualizar", objeto, lambda: traducir_unico(lambda: self._escribir_actualizar(datos)))
+        except NoEncontradoError:
+            return False
         if objeto.cheque is not None and objeto.cheque.id is None:
-            raise RuntimeError("actualizar no escribe el cheque nuevo: use registrar_cheque(comision) antes")
-        datos = self._a_datos(objeto, "actualizar", con_ids=True)
-        datos.pop("cheque")
-        respaldo = a_json(datos)
-        con_contingencia(
-            self._gestor,
-            "Comision.actualizar",
-            lambda: respaldo,
-            lambda: traducir_unico(lambda: self._escribir_actualizar(datos)),
-        )
+            objeto.cheque.id = datos["cheque"]["id"]
+        return True
+
+    def _a_contenido(self, operacion: str, objeto: Comision) -> str:
+        return a_json(self._a_datos(objeto, operacion))
 
     def buscar_por_id(self, id: int) -> Comision:
         encontradas = self._cargar(ComisionOrm.objects.filter(id=id))
@@ -90,41 +85,19 @@ class MapeadorComision(Mapeador[Comision], RepositorioComision):
         return self._cargar(consulta)
 
     # --- RepositorioComision --------------------------------------------------------------------
-    def registrar_cheque(self, comision: Comision) -> None:
-        """Inserta el cheque de la comisión; si ya tiene id (ya se escribió) no hace nada."""
-        cheque = comision.cheque
-        if cheque is None:
-            raise ValidacionError("cheque", "La comisión no tiene cheque que registrar")
-        if cheque.id is not None:
-            return
-        if comision.id is None:
-            raise ValidacionError("comision", "La comisión aún no se ha guardado")
-        datos = {"_operacion": "registrar_cheque", "cheque": self._cheque_a_datos(cheque, comision.id)}
-        respaldo = a_json(datos)
-
-        def accion() -> None:
-            traducir_unico(lambda: self._insertar_cheque(datos["cheque"]))
-
-        con_contingencia(self._gestor, "Comision.registrar_cheque", lambda: respaldo, accion)
-        cheque.id = datos["cheque"]["id"]
-
     @traducir_restauracion
     def restaurar(self, contenido: str) -> None:
-        """Reaplica el evento respaldado (insertar, actualizar o registrar cheque); no vuelve a respaldar."""
+        """Reaplica el evento respaldado (insertar o actualizar); no vuelve a respaldar."""
         datos = de_json(contenido)
-        operacion = datos["_operacion"]
+        escribir = self._escribir_insertar if datos["_operacion"] == "insertar" else self._escribir_actualizar
         with transaction.atomic():
-            if operacion == "insertar":
-                traducir_unico(lambda: self._escribir_insertar(datos))
-            elif operacion == "actualizar":
-                traducir_unico(lambda: self._escribir_actualizar(datos))
-            else:
-                traducir_unico(lambda: self._insertar_cheque(datos["cheque"]))
+            traducir_unico(lambda: escribir(datos))
 
     # --- consultas ------------------------------------------------------------------------------
-    def _cargar(self, consulta) -> list[Comision]:
+    @staticmethod
+    def _cargar(consulta) -> list[Comision]:
         filas = list(consulta.select_related("beneficiario__usuario", "cheque").order_by("id"))
-        cargador = Cargador(self._gestor)
+        cargador = Cargador()
         pagos = list(PagoOrm.objects.filter(comision_id__in=[f.id for f in filas]).select_related("suscripcion"))
         titulares = {p.suscripcion.titular_id for p in pagos}
         if titulares:  # los pagos base cuelgan de las suscripciones de sus titulares
@@ -155,7 +128,8 @@ class MapeadorComision(Mapeador[Comision], RepositorioComision):
         return resultado
 
     # --- dominio -> datos -----------------------------------------------------------------------
-    def _a_datos(self, c: Comision, operacion: str, con_ids: bool) -> dict[str, Any]:
+    def _a_datos(self, c: Comision, operacion: str) -> dict[str, Any]:
+        con_ids = operacion != "insertar"
         if c.beneficiario.id is None or any(p.id is None for p in c.pagos_base):
             raise ValidacionError("comision", "El beneficiario y los pagos base deben estar guardados")
         return {
@@ -168,7 +142,12 @@ class MapeadorComision(Mapeador[Comision], RepositorioComision):
             "nombre_categoria": c.nombre_categoria,
             "porcentaje": str(c.porcentaje),
             "ids_pagos_base": [p.id for p in c.pagos_base],
-            "cheque": self._cheque_a_datos(c.cheque, c.id if con_ids else None) if c.cheque is not None else None,
+            # Solo un cheque que aún no está en la BD: es irreversible y reaplicar el evento no lo duplica.
+            "cheque": (
+                self._cheque_a_datos(c.cheque, c.id if con_ids else None)
+                if c.cheque is not None and c.cheque.id is None
+                else None
+            ),
         }
 
     @staticmethod
@@ -213,6 +192,8 @@ class MapeadorComision(Mapeador[Comision], RepositorioComision):
             d["id"],
         )
         self._marcar_pagos(d["id"], d["ids_pagos_base"])
+        if d.get("cheque") is not None:
+            self._insertar_cheque(d["cheque"])
 
     @staticmethod
     def _marcar_pagos(id_comision: int, ids_pagos: list[int]) -> None:

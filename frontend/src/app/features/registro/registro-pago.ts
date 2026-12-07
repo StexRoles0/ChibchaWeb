@@ -1,6 +1,8 @@
 import { ChangeDetectionStrategy, Component, inject, signal } from '@angular/core';
-import { ReactiveFormsModule } from '@angular/forms';
+import { FormControl, ReactiveFormsModule } from '@angular/forms';
 import { Router } from '@angular/router';
+import { ERROR_GENERAL } from '../../core/resultados';
+import { Campo } from '../../shared/campo';
 import { ErroresCampo } from '../../shared/errores-formulario';
 import { CamposPago } from '../../shared/formularios/campos-pago';
 import { crearFormPago, formatearNumero, leerPago } from '../../shared/formularios/pago';
@@ -11,7 +13,7 @@ import { PasoRegistro, RegistroStore } from './registro.store';
 @Component({
   selector: 'app-registro-pago',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [CabeceraPaso, CamposPago, ReactiveFormsModule],
+  imports: [CabeceraPaso, CamposPago, Campo, ReactiveFormsModule],
   template: `
     <app-cabecera-paso
       [paso]="3"
@@ -22,7 +24,31 @@ import { PasoRegistro, RegistroStore } from './registro.store';
       @if (aviso(); as a) {
         <p class="aviso error" role="alert"><span aria-hidden="true">⚠️</span> {{ a }}</p>
       }
+      @if (store.recibida(); as r) {
+        <p class="aviso contingencia" role="status">{{ r }}</p>
+      }
       <app-campos-pago [form]="form" [errores]="errores.errores()" />
+
+      <div class="distribuidor" (focusout)="verificarCodigo()">
+        <app-campo
+          nombre="codigoDistribuidor"
+          etiqueta="Código de distribuidor (opcional)"
+          [control]="codigo"
+          placeholder="Si alguien te refirió, ingresa su código"
+          autocompletar="off"
+        />
+        @if (store.verificacion(); as v) {
+          @if (v.valido) {
+            <p class="aviso exito" role="status">
+              <span aria-hidden="true">✓ </span>Distribuidor: {{ v.nombreDistribuidor }}
+            </p>
+          } @else {
+            <p class="aviso advertencia" role="status">
+              Código no válido, el registro seguirá sin distribuidor.
+            </p>
+          }
+        }
+      </div>
       <div class="acciones">
         <button type="button" class="boton secundario" (click)="volver()">Volver</button>
         <button type="submit" class="boton" [disabled]="store.enviando()">
@@ -34,6 +60,13 @@ import { PasoRegistro, RegistroStore } from './registro.store';
   styles: `
     .aviso {
       margin-bottom: 24px;
+    }
+    .distribuidor {
+      margin-top: 24px;
+      max-width: 480px;
+    }
+    .distribuidor .aviso {
+      margin: 12px 0 0;
     }
     .acciones {
       display: flex;
@@ -50,6 +83,9 @@ export class RegistroPago {
   protected readonly form = crearFormPago();
   protected readonly errores = new ErroresCampo([this.form]);
   protected readonly aviso = signal<string | null>(null);
+  protected readonly codigo = new FormControl(this.store.codigoDistribuidor(), {
+    nonNullable: true,
+  });
 
   constructor() {
     const previo = this.store.pago();
@@ -76,19 +112,29 @@ export class RegistroPago {
   }
 
   private aplicarPendiente(): void {
-    const e = this.store.tomarError('pago');
+    const e = this.store.tomarErrores('pago');
     if (!e) return;
-    if (e.campo) {
-      this.errores.fijar(e.campo, e.mensaje);
-      this.form.markAllAsTouched();
+    this.errores.fijarTodos(e);
+    this.aviso.set(e[ERROR_GENERAL] ?? null);
+    this.form.markAllAsTouched();
+  }
+
+  /** Al salir del campo: `POST /auth/registro/codigo-distribuidor`. */
+  protected verificarCodigo(): void {
+    const actual = this.codigo.value.trim().toUpperCase();
+    if (actual === this.store.codigoDistribuidor() && this.store.verificacion() !== null) return;
+    if (!actual) {
+      void this.store.verificarCodigo('');
+      return;
     }
-    this.aviso.set(e.mensaje);
+    void this.store.verificarCodigo(actual);
   }
 
   protected async crear(): Promise<void> {
     this.aviso.set(null);
     this.form.markAllAsTouched();
     if (this.form.invalid) return;
+    this.store.codigoDistribuidor.set(this.codigo.value.trim().toUpperCase());
     const destino: 'ok' | PasoRegistro = await this.store.crear(leerPago(this.form));
     if (destino === 'ok') {
       await this.router.navigateByUrl('/cliente');
@@ -105,6 +151,7 @@ export class RegistroPago {
     const { codigoSeguridad, ...resto } = leerPago(this.form);
     void codigoSeguridad; // el código de seguridad no se conserva
     this.store.pago.set(resto);
+    this.store.codigoDistribuidor.set(this.codigo.value.trim().toUpperCase());
     void this.router.navigateByUrl('/registro/plan');
   }
 }

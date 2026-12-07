@@ -1,11 +1,10 @@
 import { DestroyRef, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { AbstractControl, FormGroup } from '@angular/forms';
-import { ErrorApi } from '../core/errores';
 
 /**
- * Errores 422 por campo: guarda el mensaje del servidor bajo el nombre del campo y lo
- * borra cuando el usuario edita ese campo. Se crea dentro de un contexto de inyección.
+ * Errores de `ResultadoValidacion` por campo: guarda el mensaje del servidor bajo el nombre del
+ * campo y lo borra cuando el usuario edita ese campo. Se crea dentro de un contexto de inyección.
  */
 export class ErroresCampo {
   private readonly _errores = signal<Record<string, string>>({});
@@ -36,6 +35,11 @@ export class ErroresCampo {
     this._errores.update((e) => ({ ...e, [campo]: mensaje }));
   }
 
+  /** Reemplaza todos los errores (campo → mensaje), p. ej. con `erroresPorCampo(r.errores)`. */
+  fijarTodos(errores: Record<string, string>): void {
+    this._errores.set({ ...errores });
+  }
+
   quitar(campo: string): void {
     this._errores.update((e) => {
       const { [campo]: _quitado, ...resto } = e;
@@ -47,16 +51,4 @@ export class ErroresCampo {
   limpiar(): void {
     this._errores.set({});
   }
-}
-
-/** El backend nombra `subdominio` al campo que el formulario llama `sitio`. */
-const ALIAS_CAMPO: Record<string, string> = { subdominio: 'sitio' };
-
-/** Campo al que apunta un error de servidor; SUBDOMINIO_EN_USO es siempre del campo `sitio`. */
-export function campoDelError(error: ErrorApi): string | undefined {
-  if (error.codigo === 'SUBDOMINIO_EN_USO') return 'sitio';
-  if (error.estado === 422 || error.codigo === 'DUPLICADO') {
-    return error.campo ? (ALIAS_CAMPO[error.campo] ?? error.campo) : undefined;
-  }
-  return undefined;
 }

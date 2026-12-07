@@ -1,98 +1,111 @@
-import { ResumenDTO } from '../dto';
 import { EXTENSIONES_DOMINIO } from '../dominios.api';
+import { DatosSolicitudDominio, ResultadoEnvio } from '../dto';
 import { agregarRespaldo } from './admin.simulado';
 import { guardar, leer } from './almacen';
-import { contingenciaActiva, exigirSesionCliente, fechaLocalDe } from './comun';
+import {
+  exigirSesionCliente,
+  operacionEnContingencia,
+  operacionFallida,
+  operacionOk,
+  validacionDe,
+} from './comun';
 import { fallaForzada } from './estado';
-import { ManejadorSim, validacion } from './tipos';
+import { ManejadorSim } from './tipos';
 
 interface SolicitudSim {
   id: number;
-  correo: string;
-  /** Nombre completo con extensión: `cafedeboyaca.com`. */
-  dominio: string;
-  estado: 'REGISTRADA' | 'ENVIADA' | 'FALLIDA';
-  fecha: string;
+  idCliente: number;
+  nombre: string;
+  extension: string;
+  /** `REGISTRADA` al registrar (D-19); el envío la deja `ENVIADA` o `PENDIENTE_REENVIO` (RN-23). */
+  estado: 'REGISTRADA' | 'ENVIADA' | 'PENDIENTE_REENVIO';
 }
 
-const iso = (dia: string): string => `${dia}T10:30:00-05:00`;
-
-/** Las tres solicitudes del mockup M-09 para el cliente de demostración. */
-const INICIALES: SolicitudSim[] = [
-  {
-    id: 1,
-    correo: 'steven@correo.co',
-    dominio: 'cafedeboyaca.com',
-    estado: 'ENVIADA',
-    fecha: iso('2026-09-14'),
-  },
-  {
-    id: 2,
-    correo: 'steven@correo.co',
-    dominio: 'tostadoresboyaca.co',
-    estado: 'FALLIDA',
-    fecha: iso('2026-10-02'),
-  },
-  {
-    id: 3,
-    correo: 'steven@correo.co',
-    dominio: 'cafedeboyaca.net',
-    estado: 'REGISTRADA',
-    fecha: iso('2026-10-28'),
-  },
-];
-
-const solicitudes = (): SolicitudSim[] => leer('dominios', INICIALES);
+const solicitudes = (): SolicitudSim[] => leer('dominios.v2', []);
 
 /** RN-16: 1 a 63 caracteres, letras, dígitos y guiones, sin guion al inicio ni al final. */
 export const FORMATO_DOMINIO = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
 
-export const dominiosSimulado: ManejadorSim = (p) => {
-  if (p.ruta !== '/dominios/solicitudes') return undefined;
-  const sesion = exigirSesionCliente();
+interface Cuerpo {
+  nombre?: unknown;
+  extension?: unknown;
+}
 
-  if (p.metodo === 'GET') {
-    const lista: ResumenDTO[] = solicitudes()
-      .filter((s) => s.correo === sesion.correo)
-      .sort((a, b) => b.fecha.localeCompare(a.fecha) || b.id - a.id)
-      .map((s) => ({
-        id: s.id,
-        titulo: s.dominio,
-        subtitulo: fechaLocalDe(s.fecha),
-        estado: s.estado,
-      }));
-    return { estado: 200, cuerpo: lista };
+function errores(d: Cuerpo): string[] {
+  const nombre = typeof d.nombre === 'string' ? d.nombre.trim().toLowerCase() : '';
+  const e: string[] = [];
+  if (!nombre) e.push('nombre: El nombre del dominio es obligatorio.');
+  else if (!FORMATO_DOMINIO.test(nombre)) {
+    e.push(
+      'nombre: El nombre admite de 1 a 63 letras, números y guiones, sin guion al inicio ni al final.',
+    );
+  }
+  if (!(EXTENSIONES_DOMINIO as readonly unknown[]).includes(d.extension)) {
+    e.push('extension: La extensión no está admitida.');
+  }
+  return e;
+}
+
+export const dominiosSimulado: ManejadorSim = (p) => {
+  if (!p.ruta.startsWith('/dominios/solicitudes')) return undefined;
+  const sesion = exigirSesionCliente();
+  const idCliente = sesion.idUsuario ?? 0;
+  const d = (p.cuerpo ?? {}) as Cuerpo;
+  const nombre = typeof d.nombre === 'string' ? d.nombre.trim().toLowerCase() : '';
+  const extension = String(d.extension ?? '');
+  const clave = `${p.metodo} ${p.ruta}`;
+
+  if (clave === 'POST /dominios/solicitudes/validacion') {
+    return { estado: 200, cuerpo: validacionDe(errores(d)) };
   }
 
-  if (p.metodo === 'POST') {
-    const d = (p.cuerpo ?? {}) as { nombre?: unknown; extension?: unknown };
-    const nombre = typeof d.nombre === 'string' ? d.nombre.trim().toLowerCase() : '';
-    if (!nombre) throw validacion('nombre', 'El nombre del dominio es obligatorio.');
-    if (!FORMATO_DOMINIO.test(nombre)) {
-      throw validacion(
-        'nombre',
-        'El nombre admite de 1 a 63 letras, números y guiones, sin guion al inicio ni al final.',
-      );
-    }
-    if (!(EXTENSIONES_DOMINIO as readonly unknown[]).includes(d.extension)) {
-      throw validacion('extension', 'La extensión no está admitida.');
+  // D-19: primero se registra (REGISTRADA) y después se genera y envía el XML.
+  if (clave === 'POST /dominios/solicitudes') {
+    if (errores(d).length) {
+      return { estado: 201, cuerpo: operacionFallida('La solicitud de dominio no es válida.') };
     }
     if (fallaForzada() === 'contingencia') {
-      agregarRespaldo('Solicitud de dominio enviada');
-      throw contingenciaActiva();
+      agregarRespaldo();
+      return { estado: 202, cuerpo: operacionEnContingencia() };
     }
     const lista = solicitudes();
-    // D-06: el registrador simulado rechaza los dominios que contienen "rechazo".
-    const estado = nombre.includes('rechazo') ? 'FALLIDA' : 'ENVIADA';
     const nueva: SolicitudSim = {
       id: Math.max(0, ...lista.map((s) => s.id)) + 1,
-      correo: sesion.correo,
-      dominio: `${nombre}${d.extension as string}`,
-      estado,
-      fecha: new Date().toISOString(),
+      idCliente,
+      nombre,
+      extension,
+      estado: 'REGISTRADA',
     };
-    guardar('dominios', [...lista, nueva]);
-    return { estado: 201, cuerpo: { id: nueva.id, estado } };
+    guardar('dominios.v2', [...lista, nueva]);
+    return {
+      estado: 201,
+      cuerpo: operacionOk(`La solicitud de ${nombre}${extension} quedó registrada.`, nueva.id),
+    };
+  }
+
+  if (clave === 'POST /dominios/solicitudes/envio') {
+    const lista = solicitudes();
+    const s = [...lista]
+      .reverse()
+      .find((x) => x.idCliente === idCliente && x.nombre === nombre && x.extension === extension);
+    // D-06: el registrador simulado rechaza los dominios que contienen "rechazo".
+    const rechazado = nombre.includes('rechazo');
+    if (s) {
+      guardar(
+        'dominios.v2',
+        lista.map((x) =>
+          x.id === s.id ? { ...x, estado: rechazado ? 'PENDIENTE_REENVIO' : 'ENVIADA' } : x,
+        ),
+      );
+    }
+    const solicitud = { idCliente, nombre, extension } as DatosSolicitudDominio;
+    const r: ResultadoEnvio = {
+      solicitud,
+      exito: !rechazado,
+      ...(rechazado ? { causa: 'El registrador rechazó la solicitud.' } : {}),
+      xmlGenerado: `<?xml version="1.0" encoding="UTF-8"?><solicitudDominio><dominio><nombre>${nombre}</nombre><extension>${extension}</extension></dominio></solicitudDominio>`,
+    };
+    return { estado: 200, cuerpo: r };
   }
   return undefined;
 };

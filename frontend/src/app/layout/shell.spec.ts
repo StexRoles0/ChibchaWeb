@@ -29,7 +29,6 @@ describe('Shell', () => {
       'Inicio',
       'Empleados',
       'Distribuidores',
-      'Clientes',
       'Reportar novedad',
     ]);
   });
@@ -41,6 +40,7 @@ describe('Shell', () => {
   it('menú de administrador', async () => {
     expect((await render('admin')).menu).toEqual([
       'Inicio',
+      'Consultas',
       'Migración',
       'Contingencia',
       'Reportar novedad',
@@ -51,13 +51,13 @@ describe('Shell', () => {
     TestBed.configureTestingModule({ providers: [provideRouter([])] });
     TestBed.inject(SesionStore).establecer({
       ...USUARIOS_SIMULADOS.gestion!,
-      operaciones: ['CONSULTAR_REGISTROS'],
+      operaciones: ['GESTIONAR_DISTRIBUIDORES'],
     });
     const fixture = TestBed.createComponent(Shell);
     await fixture.whenStable();
     const menu = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('nav a')).map(
       (a) => a.textContent?.trim(),
     );
-    expect(menu).toEqual(['Clientes', 'Reportar novedad']);
+    expect(menu).toEqual(['Distribuidores', 'Reportar novedad']);
   });
 });

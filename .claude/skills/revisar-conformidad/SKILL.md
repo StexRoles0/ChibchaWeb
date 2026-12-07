@@ -9,7 +9,7 @@ agent: revisor-arquitectura
 
 # Conformidad del código con el modelo
 
-1. Extrae de `docs/modelo/dominio.md`, `servicio.md`, `persistencia.md` y `adaptadores.md` la lista de clases (`### \`Nombre\``) con sus atributos y métodos (columnas de las tablas).
+1. Extrae de `docs/modelo/dominio.md`, `servicio.md`, `persistencia.md` y `adaptadores.md` la lista de clases (encabezados `### Nombre`) con sus atributos y métodos (columnas de las tablas). Las herencias y realizaciones están en `docs/modelo/relaciones.md`.
 2. Para cada clase, encuentra su definición en `backend/chibchaweb/` (`class Nombre`) y compara:
    - los atributos: `_nombre_snake` en `__init__` o con `@property`;
    - los métodos: `def nombre_snake(` con los mismos parámetros, en snake_case y en el mismo orden;
@@ -20,7 +20,7 @@ agent: revisor-arquitectura
 
 ```
 # Reporte de conformidad — <fecha>
-Resumen: X/98 clases conformes · Y hallazgos
+Resumen: X/112 clases conformes · Y hallazgos
 | Clase | Miembro | Modelo | Código | Tipo (falta/sobra/difiere) |
 ```
 

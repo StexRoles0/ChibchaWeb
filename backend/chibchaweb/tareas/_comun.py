@@ -23,11 +23,10 @@ def fecha_iso(texto: str) -> date:
 def exigir_sin_pendientes() -> None:
     """RT04: mientras haya eventos pendientes en el respaldo la tarea no corre.
 
-    Un cobro respaldado todavía no está en la BD; si la tarea corriera de nuevo, la suscripción seguiría vencida y se
-    cobraría dos veces (y lo mismo con las comisiones y los cheques). Hay que sincronizar antes
-    (``POST /contingencia/sincronizacion``).
+    Un cobro o una liquidación respaldados todavía no están en la BD; si la tarea corriera de nuevo se repetirían.
+    Hay que sincronizar antes (``POST /contingencia/sincronizacion``).
     """
-    pendientes = contenedor().servicio_contingencia.consultar_respaldo_pendiente()
+    pendientes = ejecutar(contenedor().gestor.recuperar_pendientes)
     if pendientes:
         raise CommandError(
             f"Hay {len(pendientes)} eventos pendientes en el respaldo de contingencia; "

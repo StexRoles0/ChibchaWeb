@@ -1,35 +1,24 @@
 import {
   ChangeDetectionStrategy,
   Component,
-  DestroyRef,
+  computed,
   inject,
   OnInit,
   signal,
 } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { toSignal } from '@angular/core/rxjs-interop';
 import { FormControl, ReactiveFormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
-import {
-  catchError,
-  debounceTime,
-  distinctUntilChanged,
-  firstValueFrom,
-  of,
-  startWith,
-  Subject,
-  switchMap,
-  tap,
-} from 'rxjs';
-import { ResumenDTO } from '../../core/api/dto';
 import { ErrorApi } from '../../core/errores';
 import { DialogoConfirmacion } from '../../shared/dialogo-confirmacion';
 import { EtiquetaEstado } from '../../shared/etiqueta-estado';
-import { CeldaTabla, ColumnaTabla, Tabla } from '../../shared/tabla';
-import { apiDeTipo, configDeRuta, esActivo } from './personal';
+import { Tabla, CeldaTabla } from '../../shared/tabla';
+import { coincideBusqueda, configDeRuta, FilaPersonal, servicioDeTipo } from './personal';
 
 /**
  * M-12 · Empleados (CU-EMP-01, CU-EMP-04, CU-CON-01) y M-15 · Distribuidores (CU-DIS-01, CU-DIS-04).
- * La baja es lógica y pide confirmación en un diálogo modal.
+ * El listado sale de `consultarListado` y la búsqueda se hace aquí (D-17). La baja es lógica y
+ * pide confirmación en un diálogo modal.
  */
 @Component({
   selector: 'app-listado-personal',
@@ -64,7 +53,11 @@ import { apiDeTipo, configDeRuta, esActivo } from './personal';
               id="buscar"
               type="search"
               autocomplete="off"
-              placeholder="Buscar por nombre, correo o documento"
+              [placeholder]="
+                config.tipo === 'empleado'
+                  ? 'Buscar por nombre o documento'
+                  : 'Buscar por nombre o código'
+              "
               [formControl]="buscar"
             />
           </div>
@@ -84,7 +77,7 @@ import { apiDeTipo, configDeRuta, esActivo } from './personal';
           <p class="cargando" role="status">Cargando {{ config.plural.toLowerCase() }}…</p>
         } @else {
           <app-tabla
-            [columnas]="columnas"
+            [columnas]="config.columnas"
             [filas]="filas()"
             [descripcion]="'Listado de ' + config.plural.toLowerCase()"
             [textoVacio]="textoVacio()"
@@ -97,20 +90,20 @@ import { apiDeTipo, configDeRuta, esActivo } from './personal';
                 @case ('acciones') {
                   <div class="acciones-fila">
                     <a class="enlace-accion" [routerLink]="config.ruta + '/' + fila.id"
-                      >Ver<span class="solo-lector"> {{ fila.titulo }}</span></a
+                      >Ver<span class="solo-lector"> {{ fila.nombre }}</span></a
                     >
                     <span class="separador" aria-hidden="true">·</span>
                     <a class="enlace-accion" [routerLink]="config.ruta + '/' + fila.id + '/editar'"
-                      >Editar<span class="solo-lector"> {{ fila.titulo }}</span></a
+                      >Editar<span class="solo-lector"> {{ fila.nombre }}</span></a
                     >
                     <span class="separador" aria-hidden="true">·</span>
                     <button
                       type="button"
                       class="enlace-accion peligro"
-                      [disabled]="!activo(fila)"
+                      [disabled]="!fila.activo"
                       (click)="pedirBaja(fila)"
                     >
-                      Eliminar<span class="solo-lector"> {{ fila.titulo }}</span>
+                      Eliminar<span class="solo-lector"> {{ fila.nombre }}</span>
                     </button>
                   </div>
                 }
@@ -134,7 +127,7 @@ import { apiDeTipo, configDeRuta, esActivo } from './personal';
         (cancelar)="cancelarBaja()"
       >
         <p>
-          ¿Quieres dar de baja a <strong>{{ r.titulo }}</strong
+          ¿Quieres dar de baja a <strong>{{ r.nombre }}</strong
           >?
           @if (config.tipo === 'empleado') {
             Quedará inactivo y no podrá iniciar sesión.
@@ -161,30 +154,26 @@ import { apiDeTipo, configDeRuta, esActivo } from './personal';
 })
 export class ListadoPersonal implements OnInit {
   protected readonly config = configDeRuta();
-  private readonly api = apiDeTipo(this.config.tipo);
+  private readonly servicio = servicioDeTipo(this.config);
   private readonly router = inject(Router);
-  private readonly destroyRef = inject(DestroyRef);
 
   protected readonly buscar = new FormControl('', { nonNullable: true });
-  private readonly refresco = new Subject<void>();
+  private readonly texto = toSignal(this.buscar.valueChanges, { initialValue: '' });
 
-  protected readonly filas = signal<ResumenDTO[]>([]);
+  private readonly todas = signal<FilaPersonal[]>([]);
+  /** Filtro local sobre el listado (D-17). */
+  protected readonly filas = computed(() =>
+    this.todas().filter((f) => coincideBusqueda(f, this.texto())),
+  );
   protected readonly cargando = signal(true);
   protected readonly error = signal<string | null>(null);
   protected readonly aviso = signal<string | null>(null);
-  protected readonly porEliminar = signal<ResumenDTO | null>(null);
+  protected readonly porEliminar = signal<FilaPersonal | null>(null);
   protected readonly eliminando = signal(false);
   protected readonly errorBaja = signal<string | null>(null);
 
-  protected readonly columnas: ColumnaTabla[] = [
-    { clave: 'titulo', titulo: 'Nombre' },
-    { clave: 'subtitulo', titulo: 'Detalle' },
-    { clave: 'estado', titulo: 'Estado' },
-    { clave: 'acciones', titulo: 'Acciones' },
-  ];
-
   protected textoVacio(): string {
-    return this.buscar.value.trim()
+    return this.texto().trim()
       ? `Ningún ${this.config.singular} coincide con la búsqueda.`
       : `Aún no hay ${this.config.plural.toLowerCase()} registrados.`;
   }
@@ -196,40 +185,24 @@ export class ListadoPersonal implements OnInit {
   }
 
   ngOnInit(): void {
-    const filtro$ = this.buscar.valueChanges.pipe(debounceTime(300), distinctUntilChanged());
-    this.refresco
-      .pipe(
-        startWith(undefined),
-        switchMap(() => filtro$.pipe(startWith(this.buscar.value))),
-        tap(() => {
-          this.cargando.set(true);
-          this.error.set(null);
-        }),
-        switchMap((f) =>
-          this.api.listar(f.trim()).pipe(
-            catchError((e: ErrorApi) => {
-              this.error.set(e.mensaje ?? 'No se pudo cargar el listado.');
-              return of<ResumenDTO[]>([]);
-            }),
-          ),
-        ),
-        takeUntilDestroyed(this.destroyRef),
-      )
-      .subscribe((lista) => {
-        this.filas.set(lista);
-        this.cargando.set(false);
-      });
+    void this.recargar();
   }
 
-  protected recargar(): void {
-    this.refresco.next();
+  protected async recargar(): Promise<void> {
+    this.cargando.set(true);
+    this.error.set(null);
+    try {
+      const r = await this.servicio.listar();
+      if ('error' in r) this.error.set(r.error);
+      else this.todas.set(r.filas);
+    } catch (e) {
+      this.error.set((e as ErrorApi).mensaje ?? 'No se pudo cargar el listado.');
+    } finally {
+      this.cargando.set(false);
+    }
   }
 
-  protected activo(fila: ResumenDTO): boolean {
-    return esActivo(fila.estado);
-  }
-
-  protected pedirBaja(fila: ResumenDTO): void {
+  protected pedirBaja(fila: FilaPersonal): void {
     this.errorBaja.set(null);
     this.porEliminar.set(fila);
   }
@@ -244,15 +217,19 @@ export class ListadoPersonal implements OnInit {
     this.eliminando.set(true);
     this.errorBaja.set(null);
     try {
-      await firstValueFrom(this.api.eliminar(fila.id));
+      const r = await this.servicio.eliminar(fila.id);
+      if (!r.exito) {
+        this.errorBaja.set(r.mensaje);
+        return;
+      }
       this.porEliminar.set(null);
-      this.aviso.set(`Se dio de baja a ${fila.titulo}.`);
-      this.recargar();
+      this.aviso.set(r.enContingencia ? r.mensaje : `Se dio de baja a ${fila.nombre}.`);
+      await this.recargar();
     } catch (e) {
       const err = e as ErrorApi;
       this.errorBaja.set(err.mensaje);
       // Si ya no existe, el listado está desactualizado.
-      if (err.estado === 404) this.recargar();
+      if (err.estado === 404) await this.recargar();
     } finally {
       this.eliminando.set(false);
     }

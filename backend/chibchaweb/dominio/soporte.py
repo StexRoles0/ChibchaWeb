@@ -7,13 +7,13 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 from chibchaweb.dominio._comun import ahora, misma_entidad, propiedad_id, texto_obligatorio
-from chibchaweb.dominio.errores import EstadoInvalidoError, NoEncontradoError, ReglaNegocioError, ValidacionError
+from chibchaweb.dominio.errores import NoEncontradoError, ReglaNegocioError, ValidacionError
 
 if TYPE_CHECKING:
     from chibchaweb.dominio.cuentas import Empleado, Usuario
     from chibchaweb.dominio.hospedaje import SitioWeb
 
-_OPERACION_ATENDER = "ATENDER_TICKETS"  # RN-23
+_OPERACION_ATENDER = "ATENDER_TICKETS"  # RN-30
 
 
 class CategoriaTicket(enum.Enum):
@@ -157,7 +157,7 @@ class Ticket:
             self._validar_nuevo()
 
     def _validar_nuevo(self) -> None:
-        """RN-22: un ticket nuevo empieza ABIERTO, en el nivel 1, y el sitio es del cliente que reporta."""
+        """RN-29: un ticket nuevo empieza ABIERTO, en el nivel 1, y el sitio es del cliente que reporta."""
         if not self._reportante.es_autenticable() or not self._reportante.activo:
             raise ReglaNegocioError("Solo un usuario autenticado y activo puede registrar tickets")
         if self._estado is not EstadoTicket.ABIERTO or self._nivel_actual.orden != 1:
@@ -200,37 +200,62 @@ class Ticket:
     def movimientos(self) -> tuple[MovimientoTicket, ...]:
         return tuple(self._movimientos)
 
-    def escalar(self, siguiente: NivelServicio, responsable: Empleado, observacion: str) -> None:
-        """RN-23: pasa al nivel siguiente y queda ESCALADO; falla si está resuelto o es el último nivel."""
-        observacion = self._preparar_enrutamiento(responsable, observacion)
-        if not self._nivel_actual.puede_escalar():
-            raise EstadoInvalidoError("El ticket ya está en el último nivel de servicio")
-        if siguiente is None or siguiente.orden != self._nivel_actual.orden + 1:
-            raise ReglaNegocioError("El nivel destino debe ser el inmediatamente siguiente al actual")
+    def escalar(self, siguiente: NivelServicio, responsable: Empleado, observacion: str) -> bool:
+        """Pasa al nivel siguiente y queda ESCALADO (RN-30).
+
+        ``False`` (sin cambiar nada) si está resuelto, si está en el último nivel, si ``siguiente`` no es el nivel que
+        sigue al actual, si el responsable no atiende tickets o si falta la observación.
+        """
+        if (
+            not self._puede_enrutar(responsable, observacion)
+            or not self._nivel_actual.puede_escalar()
+            or siguiente is None
+            or siguiente.orden != self._nivel_actual.orden + 1
+        ):
+            return False
+        movimiento = MovimientoTicket(observacion.strip(), EstadoTicket.ESCALADO, siguiente, responsable)
+        if not self.registrar_movimiento(movimiento):
+            return False
         self._nivel_actual = siguiente
         self._estado = EstadoTicket.ESCALADO
-        self._movimientos.append(MovimientoTicket(observacion, self._estado, siguiente, responsable))
+        return True
 
-    def resolver(self, responsable: Empleado, observacion: str) -> None:
-        """RN-23: el ticket queda RESUELTO y se registra el movimiento."""
-        observacion = self._preparar_enrutamiento(responsable, observacion)
+    def resolver(self, responsable: Empleado, observacion: str) -> bool:
+        """Marca el ticket como resuelto y registra el movimiento; ``False`` si ya estaba resuelto (RN-30)."""
+        if not self._puede_enrutar(responsable, observacion):
+            return False
+        movimiento = MovimientoTicket(observacion.strip(), EstadoTicket.RESUELTO, self._nivel_actual, responsable)
+        if not self.registrar_movimiento(movimiento):
+            return False
         self._estado = EstadoTicket.RESUELTO
-        self._movimientos.append(MovimientoTicket(observacion, self._estado, self._nivel_actual, responsable))
+        return True
 
     def esta_abierto(self) -> bool:
         return self._estado is not EstadoTicket.RESUELTO
 
+    def registrar_movimiento(self, movimiento: MovimientoTicket) -> bool:
+        """Añade un movimiento al historial; ``False`` si el ticket está resuelto."""
+        if not self.esta_abierto():
+            return False
+        self._movimientos.append(movimiento)
+        return True
+
     def ultimo_movimiento(self) -> MovimientoTicket:
         if not self._movimientos:
             raise NoEncontradoError("El ticket no tiene movimientos")
-        return max(reversed(self._movimientos), key=lambda m: m.fecha)  # empate: el último agregado
+        return self.historial()[-1]
 
-    def _preparar_enrutamiento(self, responsable: Empleado, observacion: str) -> str:
-        if not self.esta_abierto():
-            raise EstadoInvalidoError("El ticket está resuelto y no admite más cambios")
-        if responsable is None or not responsable.puede_realizar(_OPERACION_ATENDER):
-            raise ReglaNegocioError("Solo un empleado de soporte puede enrutar tickets")
-        return texto_obligatorio(observacion, "observacion", 4000)
+    def historial(self) -> tuple[MovimientoTicket, ...]:
+        """Los movimientos en orden cronológico (a igual fecha, el orden en que se registraron)."""
+        return tuple(sorted(self._movimientos, key=lambda m: m.fecha))
+
+    def _puede_enrutar(self, responsable: Empleado, observacion: str) -> bool:
+        return (
+            self.esta_abierto()
+            and responsable is not None
+            and responsable.puede_realizar(_OPERACION_ATENDER)
+            and bool((observacion or "").strip())
+        )
 
     def __repr__(self) -> str:
         return f"Ticket(id={self._id!r}, estado={self._estado.value}, nivel={self._nivel_actual.nombre!r})"

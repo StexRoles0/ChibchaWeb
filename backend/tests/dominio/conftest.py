@@ -85,4 +85,12 @@ def empleado_soporte(nuevo_empleado):
 
 @pytest.fixture
 def distribuidor():
-    return Distribuidor("Andes Digital SAS", "contacto@andesdigital.co", "6015556677", "900123456", "DIS-ANDES1", id=30)
+    return Distribuidor(
+        "Andes Digital SAS",
+        "contacto@andesdigital.co",
+        "6015556677",
+        "900123456",
+        "DIS-ANDES1",
+        id=30,
+        fecha_proxima_liquidacion=date(2026, 12, 1),
+    )

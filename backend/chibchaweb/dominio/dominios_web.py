@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from chibchaweb.dominio.integraciones import RegistradorDominio
 
 _EXTENSIONES_ADMITIDAS = (".com", ".co", ".net", ".org")
-_PATRON_NOMBRE_DOMINIO = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")  # RN-16
+_PATRON_NOMBRE_DOMINIO = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")  # RN-21
 
 
 class EstadoSolicitud(enum.Enum):
@@ -25,7 +25,7 @@ class EstadoSolicitud(enum.Enum):
 
     REGISTRADA = "REGISTRADA"
     ENVIADA = "ENVIADA"
-    FALLIDA = "FALLIDA"
+    PENDIENTE_REENVIO = "PENDIENTE_REENVIO"
 
 
 class SolicitudDominio:
@@ -46,7 +46,7 @@ class SolicitudDominio:
         if solicitante is None:
             raise ValidacionError("solicitante", "La solicitud necesita un solicitante")
         self._id = id
-        self._nombre = (nombre or "").strip().lower()  # RN-16: se guarda en minúsculas
+        self._nombre = (nombre or "").strip().lower()  # RN-21: se guarda en minúsculas
         ext = (extension or "").strip().lower()
         self._extension = ext if ext.startswith(".") or not ext else f".{ext}"
         self._fecha_solicitud = fecha_solicitud or ahora()
@@ -80,58 +80,46 @@ class SolicitudDominio:
     def solicitante(self) -> Cliente:
         return self._solicitante
 
-    def nombre_completo(self) -> str:
+    def dominio_completo(self) -> str:
+        """Nombre más extensión."""
         return f"{self._nombre}{self._extension}"
 
-    def validar_formato(self) -> bool:
-        """RN-16: 1 a 63 caracteres, letras, dígitos y guiones sin guion extremo; extensión admitida.
+    def es_valida(self) -> bool:
+        """RN-21: nombre de 1 a 63 letras, dígitos o guiones sin guion extremo, y extensión admitida."""
+        return _PATRON_NOMBRE_DOMINIO.match(self._nombre) is not None and self._extension in _EXTENSIONES_ADMITIDAS
 
-        Devuelve ``True`` o lanza ``ValidacionError`` con el ``campo`` que falló (``nombre`` o ``extension``), como
-        las demás validaciones del dominio (D-21, P-30).
-        """
-        if _PATRON_NOMBRE_DOMINIO.match(self._nombre) is None:
-            raise ValidacionError(
-                "nombre",
-                "El nombre debe tener de 1 a 63 letras, dígitos o guiones (sin guion al inicio ni al final)",
-            )
-        if self._extension not in _EXTENSIONES_ADMITIDAS:
-            raise ValidacionError("extension", "La extensión debe ser .com, .co, .net o .org")
-        return True
+    def requiere_envio(self) -> bool:
+        """Verdadero en REGISTRADA y PENDIENTE_REENVIO (RN-23)."""
+        return self._estado in (EstadoSolicitud.REGISTRADA, EstadoSolicitud.PENDIENTE_REENVIO)
 
-    def esta_pendiente(self) -> bool:
-        return self._estado is EstadoSolicitud.REGISTRADA
-
-    def _marcar_enviada(self, fecha: datetime) -> None:
-        self._estado = EstadoSolicitud.ENVIADA
-        self._fecha_envio = fecha
-
-    def _marcar_fallida(self) -> None:
-        self._estado = EstadoSolicitud.FALLIDA
-
-    def construir_documento(self, constructor: ConstructorSolicitud) -> str:
-        """Director del Builder (RN-18): invoca los pasos en orden y devuelve el resultado."""
-        self.validar_formato()
+    def generar_documento(self, constructor: ConstructorSolicitud) -> str:
+        """Director del Builder (RN-22): invoca los pasos en orden y devuelve el documento."""
         constructor.iniciar_documento()
         constructor.agregar_solicitante(self._solicitante)
         constructor.agregar_dominio(self._nombre, self._extension)
         constructor.agregar_fecha(self._fecha_solicitud)
         return constructor.obtener_resultado()
 
-    def enviar_a(self, registrador: RegistradorDominio, documento: str) -> None:
-        """RN-17: solo una solicitud pendiente se envía; queda ENVIADA o FALLIDA."""
-        if not self.esta_pendiente():
-            raise EstadoInvalidoError("Solo se puede enviar una solicitud pendiente")
-        if not (documento or "").strip():
-            raise ValidacionError("documento", "El documento de la solicitud está vacío")
+    def enviar(self, registrador: RegistradorDominio, documento: str) -> bool:
+        """RN-23: ENVIADA con su fecha si el registrador recibe el documento; PENDIENTE_REENVIO si falla.
+
+        Devuelve el resultado del envío; ``False`` también si la solicitud no requiere envío (no cambia de estado).
+        """
+        if not self.requiere_envio():
+            return False
         try:
-            registrador.enviar(documento)
+            enviado = bool(registrador.enviar(documento))
         except Exception:  # falla de red u otro error del registrador externo
-            self._marcar_fallida()
-            return
-        self._marcar_enviada(ahora())
+            enviado = False
+        if enviado:
+            self._estado = EstadoSolicitud.ENVIADA
+            self._fecha_envio = ahora()
+        else:
+            self._estado = EstadoSolicitud.PENDIENTE_REENVIO
+        return enviado
 
     def __repr__(self) -> str:
-        return f"SolicitudDominio(id={self._id!r}, dominio={self.nombre_completo()!r}, estado={self._estado.value})"
+        return f"SolicitudDominio(id={self._id!r}, dominio={self.dominio_completo()!r}, estado={self._estado.value})"
 
 
 class ConstructorSolicitud(ABC):

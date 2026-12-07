@@ -42,35 +42,39 @@ def entrar(cliente: APIClient, correo: str, prefijo: str = "dev"):
     )
 
 
-def cuerpo_registro(**cambios):
-    cuerpo = {
-        "telefono": "3001234567",
-        "lineaResidencia": "Calle 10 # 5-20",
-        "ciudadResidencia": "Bogotá",
-        "codigoPostalResidencia": "110111",
-        "sitio": "tiendalaura",
-        "plataforma": "UNIX",
-        "idPaquete": 2,
-        "idPlan": 3,
-        "lineaFacturacion": "Carrera 7 # 40-10",
-        "ciudadFacturacion": "Bogotá",
-        "codigoPostalFacturacion": "110231",
-        "numeroTarjeta": "4242424242424242",
-        "vencimiento": "2099-12-01",
-        "codigoSeguridad": "123",
-        "franquicia": "VISA",
-    }
-    cuerpo.update(cambios)
-    return {k: v for k, v in cuerpo.items() if v is not None}
+PERFIL = {
+    "nombre": "Laura Gómez",
+    "correo": "laura@correo.co",
+    "telefono": "3001234567",
+    "lineaResidencia": "Calle 10 # 5-20",
+    "ciudadResidencia": "Bogotá",
+    "codigoPostalResidencia": "110111",
+    "sitio": "tiendalaura",
+    "plataforma": "UNIX",
+}
+PAGO = {
+    "lineaFacturacion": "Carrera 7 # 40-10",
+    "ciudadFacturacion": "Bogotá",
+    "codigoPostalFacturacion": "110231",
+    "numeroTarjeta": "4242424242424242",
+    "vencimiento": "2099-12-01",
+    "codigoSeguridad": "123",
+    "franquicia": "VISA",
+}
 
 
-def cliente_en_sesion(correo="laura@correo.co", **cambios) -> APIClient:
+def cuerpo_registro(sitio="tiendalaura", **pago):
+    """``DatosRegistro`` sin ``cuenta`` (la toma la vista de la sesión)."""
+    return {"perfil": {**PERFIL, "sitio": sitio}, "idPaquete": 2, "idPlan": 3, "pago": {**PAGO, **pago}}
+
+
+def cliente_en_sesion(correo="laura@correo.co", sitio="tiendalaura") -> APIClient:
     """Visitante nuevo que completa el registro y queda con la sesión abierta."""
     http = APIClient()
     assert entrar(http, correo).json()["registrado"] is False
-    respuesta = http.post(f"{BASE}/auth/registro", cuerpo_registro(**cambios), format="json")
+    respuesta = http.post(f"{BASE}/auth/registro", cuerpo_registro(sitio), format="json")
     assert respuesta.status_code == 201, respuesta.content
-    http.id_usuario = respuesta.json()["idUsuario"]
+    http.id_usuario = respuesta.json()["idGenerado"]
     return http
 
 

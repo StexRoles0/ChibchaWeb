@@ -58,9 +58,8 @@ export class RegistroPlan implements OnInit {
 
   ngOnInit(): void {
     void this.store.cargarCatalogo();
-    // Un 422 sobre idPaquete/idPlan lleva aquí: se muestra en el aviso de arriba.
-    const e = this.store.tomarError('plan');
-    if (e) this.intentoSinElegir.set(true);
+    // Un error sobre idPaquete/idPlan lleva aquí: se muestra en el aviso de arriba.
+    if (this.store.tomarErrores('plan')) this.intentoSinElegir.set(true);
   }
 
   protected reintentar(): void {

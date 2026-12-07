@@ -1,4 +1,4 @@
-"""Implementaciones simuladas de las interfaces de integración (D-05, D-06, P-10).
+"""Implementaciones simuladas de las interfaces de integración (D-05, D-06).
 
 Siguen las mismas reglas que los adaptadores reales y no llaman a ningún servicio externo. El contenedor las
 usa cuando ``SIMULAR_EXTERNOS=true``.
@@ -6,6 +6,7 @@ usa cuando ``SIMULAR_EXTERNOS=true``.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from decimal import Decimal
 from pathlib import Path
@@ -16,6 +17,7 @@ from chibchaweb.dominio.errores import AutorizacionFallidaError
 from chibchaweb.dominio.integraciones import (
     FuenteLegada,
     IdentidadExterna,
+    Notificador,
     PasarelaPago,
     ProveedorAutenticacion,
     RegistradorDominio,
@@ -25,7 +27,8 @@ from chibchaweb.dominio.integraciones import (
 DIRECTORIO_DATOS_LEGADOS = Path(__file__).resolve().parents[2] / "datos_legados"
 _TERMINACION_RECHAZADA_POR_VALIDADOR = "0002"
 _TERMINACION_RECHAZADA_POR_PASARELA = "0341"
-_MARCA_DOMINIO_RECHAZADO = "rechazo"
+_MARCA_DOMINIO_CAIDO = "caida"
+_registro = logging.getLogger("chibchaweb.notificaciones")
 
 
 def _numero(medio: MedioPago) -> str:
@@ -64,11 +67,10 @@ class PasarelaPagoSimulada(PasarelaPago):
 
 
 class RegistradorDominioSimulado(RegistradorDominio):
-    """Falla (falla de red simulada) con los documentos de dominios que contienen ``rechazo`` (D-06)."""
+    """Devuelve ``False`` (falla de red simulada) con los documentos de dominios que contienen ``caida`` (D-06)."""
 
-    def enviar(self, documento: str) -> None:
-        if _MARCA_DOMINIO_RECHAZADO in documento:
-            raise ConnectionError("Falla de red simulada en el registrador")
+    def enviar(self, documento: str) -> bool:
+        return _MARCA_DOMINIO_CAIDO not in documento
 
 
 class FuenteLegadaSimulada(FuenteLegada):
@@ -79,3 +81,11 @@ class FuenteLegadaSimulada(FuenteLegada):
 
     def leer_registros(self) -> list[str]:
         return leer_exportaciones(self._directorio)
+
+
+class NotificadorConsola(Notificador):
+    """Escribe la notificación en el log en vez de enviar un correo (D-06). Siempre se entrega."""
+
+    def notificar(self, destinatario: str, asunto: str, mensaje: str) -> bool:
+        _registro.info("Notificación para %s | %s | %s", destinatario, asunto, mensaje)
+        return True

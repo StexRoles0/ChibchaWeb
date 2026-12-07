@@ -4,23 +4,20 @@ from datetime import date
 from decimal import Decimal
 
 import pytest
+from freezegun import freeze_time
 
 from chibchaweb.adaptadores.simulados import (
     FuenteLegadaSimulada,
+    NotificadorConsola,
     PasarelaPagoSimulada,
     ProveedorAutenticacionSimulado,
     RegistradorDominioSimulado,
     ValidadorMedioPagoSimulado,
 )
 from chibchaweb.dominio.cuentas import TarjetaCredito
-from chibchaweb.dominio.errores import AutorizacionFallidaError, ValidacionError
-from chibchaweb.dominio.migracion import (
-    CreadorClienteLegado,
-    CreadorHostingLegado,
-    CreadorPagoLegado,
-    NivelLog,
-    ProcesoMigracion,
-)
+from chibchaweb.dominio.errores import AutorizacionFallidaError
+from chibchaweb.dominio.integraciones import Notificador
+from chibchaweb.dominio.migracion import CreadorRegistroLegado, NivelLog, ProcesoMigracion
 from tests import falsos
 
 
@@ -51,10 +48,10 @@ def test_validador_rechaza_tarjetas_que_terminan_en_0002():
     assert not validador.verificar(tarjeta("4000000000000002"))
 
 
-def test_la_tarjeta_rechazada_por_el_validador_falla_con_validacion_error():
-    with pytest.raises(ValidacionError) as e:
-        tarjeta("4000000000000002").validar(ValidadorMedioPagoSimulado())
-    assert e.value.campo == "numeroTarjeta"
+@freeze_time("2026-11-16 15:00:00")
+def test_la_tarjeta_rechazada_por_el_validador_no_se_valida():
+    assert tarjeta("4000000000000002").validar(ValidadorMedioPagoSimulado()) is False
+    assert tarjeta("4242424242424242").validar(ValidadorMedioPagoSimulado()) is True
 
 
 def test_pasarela_rechaza_0341_y_devuelve_referencia_uuid8():
@@ -65,11 +62,19 @@ def test_pasarela_rechaza_0341_y_devuelve_referencia_uuid8():
     assert referencia != pasarela.cobrar(tarjeta("4242424242424242"), Decimal("54.00"))
 
 
-def test_registrador_rechaza_dominios_con_rechazo():
+def test_registrador_devuelve_false_con_dominios_con_caida():
     registrador = RegistradorDominioSimulado()
-    registrador.enviar("<solicitudDominio><dominio><nombre>tienda</nombre></dominio></solicitudDominio>")
-    with pytest.raises(ConnectionError):
-        registrador.enviar("<solicitudDominio><dominio><nombre>rechazo-total</nombre></dominio></solicitudDominio>")
+    assert registrador.enviar("<solicitudDominio><dominio><nombre>tienda</nombre></dominio></solicitudDominio>") is True
+    caido = "<solicitudDominio><dominio><nombre>caida-total</nombre></dominio></solicitudDominio>"
+    assert registrador.enviar(caido) is False
+
+
+def test_notificador_consola_escribe_en_el_log_y_siempre_entrega(caplog):
+    notificador = NotificadorConsola()
+    assert isinstance(notificador, Notificador)
+    with caplog.at_level("INFO", logger="chibchaweb.notificaciones"):
+        assert notificador.notificar("laura@correo.co", "Servicio suspendido", "Su sitio fue suspendido") is True
+    assert "laura@correo.co" in caplog.text and "Servicio suspendido" in caplog.text
 
 
 # --- fuente legada -------------------------------------------------------------------------------------
@@ -77,16 +82,11 @@ def test_registrador_rechaza_dominios_con_rechazo():
 
 @pytest.fixture
 def proceso_con_datos_legados():
-    catalogo = falsos.RepositorioCatalogoEnMemoria()
-    creadores = [
-        CreadorClienteLegado(catalogo.franquicias),
-        CreadorHostingLegado(catalogo.paquetes, catalogo.planes),
-        CreadorPagoLegado(),
-    ]
+    creador = CreadorRegistroLegado(falsos.RepositorioCatalogoEnMemoria())
     admin = falsos.roles_estandar()[2]
     from chibchaweb.dominio.cuentas import Empleado
 
-    proceso = ProcesoMigracion(Empleado("Ana", "ana@chibchaweb.co", "300", "E-3", admin, id=3), creadores)
+    proceso = ProcesoMigracion(Empleado("Ana", "ana@chibchaweb.co", "300", "E-3", admin, id=3), creador)
     proceso.simular(FuenteLegadaSimulada())
     return proceso
 

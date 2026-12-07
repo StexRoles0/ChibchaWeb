@@ -14,7 +14,6 @@ from chibchaweb.adaptadores._http import (
     vencimiento_aaaa_mm,
 )
 from chibchaweb.dominio.cuentas import MedioPago
-from chibchaweb.dominio.errores import ReglaNegocioError
 from chibchaweb.dominio.integraciones import PasarelaPago, ValidadorMedioPago
 
 
@@ -43,21 +42,18 @@ class AdaptadorValidadorTarjeta(ValidadorMedioPago):
             peticion["codigoSeguridad"] = tarjeta.codigo_seguridad
         try:
             respuesta = self._http.post(self._url_servicio, json=peticion)
-        except httpx.HTTPError:
-            # sin traza encadenada: la petición lleva datos de la tarjeta
-            raise ReglaNegocioError("El servicio de verificación de tarjetas no está disponible") from None
-        if respuesta.status_code in (400, 402, 403, 422):
-            return False
-        if respuesta.status_code != 200:
-            raise ReglaNegocioError("El servicio de verificación de tarjetas respondió con un error")
-        return respuesta.json().get("valida") is True
+            if respuesta.status_code != 200:  # rechazo (4xx) o falla del servicio: la tarjeta no queda verificada
+                return False
+            return respuesta.json().get("valida") is True
+        except (httpx.HTTPError, ValueError):
+            return False  # sin traza encadenada: la petición lleva datos de la tarjeta
 
 
 class AdaptadorProcesadorPagos(PasarelaPago):
     """Procesador de las franquicias: ``POST`` JSON → ``{"aprobado": bool, "referencia": str}``.
 
-    Devuelve la referencia o ``""`` si el cobro fue rechazado; las fallas de red o del servicio se propagan
-    (``Suscripcion.cobrar`` las trata como cobro fallido).
+    Devuelve la referencia o ``""`` si el cobro fue rechazado o no se pudo completar (falla de red o del servicio):
+    ``Suscripcion.cobrar`` lo trata como cobro fallido.
     """
 
     def __init__(self, url_procesador: str, codigo_comercio: str, cliente_http: httpx.Client | None = None):
@@ -83,9 +79,11 @@ class AdaptadorProcesadorPagos(PasarelaPago):
             "monto": str(monto),  # Decimal como texto (D-08)
             "moneda": "USD",
         }
-        respuesta = self._http.post(self._url_procesador, json=peticion)
-        if respuesta.status_code in (400, 402, 403, 422):  # rechazado por el procesador o la franquicia
-            return ""
-        respuesta.raise_for_status()
-        datos = respuesta.json()
+        try:
+            respuesta = self._http.post(self._url_procesador, json=peticion)
+            if respuesta.status_code != 200:  # rechazado por el procesador o la franquicia, o falla del servicio
+                return ""
+            datos = respuesta.json()
+        except (httpx.HTTPError, ValueError):
+            return ""  # sin traza encadenada: la petición lleva datos de la tarjeta
         return str(datos.get("referencia") or "") if datos.get("aprobado") is True else ""

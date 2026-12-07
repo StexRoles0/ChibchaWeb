@@ -8,7 +8,7 @@ from config.contenedor import contenedor
 
 
 class Command(BaseCommand):
-    help = "Cobra las suscripciones activas vencidas a la fecha (por defecto, hoy). CU-FAC-01, RN-02 y RN-03."
+    help = "Cobra las suscripciones por cobrar a la fecha (por defecto, hoy). CU-FAC-01, RN-17 y RN-18."
 
     def add_arguments(self, parser):
         parser.add_argument("--fecha", type=fecha_iso, help="Fecha de corte AAAA-MM-DD (por defecto, hoy)")

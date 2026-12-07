@@ -4,39 +4,37 @@ import {
   computed,
   DestroyRef,
   inject,
-  OnInit,
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { firstValueFrom, startWith } from 'rxjs';
-import { EXTENSIONES_DOMINIO, DominiosApi, ExtensionDominio } from '../../core/api/dominios.api';
-import { ResumenDTO } from '../../core/api/dto';
+import { DominiosApi, EXTENSIONES_DOMINIO, ExtensionDominio } from '../../core/api/dominios.api';
 import { ErrorApi } from '../../core/errores';
+import { ERROR_GENERAL, erroresPorCampo } from '../../core/resultados';
 import { Campo } from '../../shared/campo';
-import { campoDelError, ErroresCampo } from '../../shared/errores-formulario';
+import { ErroresCampo } from '../../shared/errores-formulario';
 import { EtiquetaEstado } from '../../shared/etiqueta-estado';
-import { fechaDMA } from '../../shared/formato';
-import { nombreDominio } from '../../shared/formularios/validadores';
-import { noVacio } from '../../shared/formularios/validadores';
-import { CeldaTabla, ColumnaTabla, Tabla } from '../../shared/tabla';
+import { nombreDominio, noVacio } from '../../shared/formularios/validadores';
 
-/** Texto de la etiqueta según el estado de la solicitud (RN-17). */
-const ETIQUETAS: Record<string, string> = {
-  REGISTRADA: 'Registrada',
-  ENVIADA: 'Enviada al registrador',
-  FALLIDA: 'Fallida',
-};
+interface ResultadoSolicitud {
+  dominio: string;
+  /** `ENVIADA` o `PENDIENTE_REENVIO` (RN-23); `RECIBIDA` si quedó en contingencia. */
+  estado: 'ENVIADA' | 'PENDIENTE_REENVIO' | 'RECIBIDA';
+  mensaje: string;
+  causa?: string;
+}
 
 /**
- * M-09 · Dominios (CU-DOM-01 y CU-DOM-02). Un solo `POST /dominios/solicitudes` registra la
- * solicitud (RN-16) y la envía al registrador (RN-17); la respuesta trae el estado final.
+ * M-09 · Dominios (CU-DOM-01 y CU-DOM-02). `validacion` → `POST /dominios/solicitudes` (queda
+ * `REGISTRADA`, D-19) → `POST /dominios/solicitudes/envio` (`ENVIADA` o `PENDIENTE_REENVIO`).
+ * Sin tabla de solicitudes enviadas (P-01 → D-18).
  */
 @Component({
   selector: 'app-dominios',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ReactiveFormsModule, RouterLink, Campo, Tabla, CeldaTabla, EtiquetaEstado],
+  imports: [ReactiveFormsModule, RouterLink, Campo, EtiquetaEstado],
   template: `
     <section class="pagina">
       <div>
@@ -78,14 +76,24 @@ const ETIQUETAS: Record<string, string> = {
           }
 
           @if (resultado(); as r) {
-            @if (r.estado === 'FALLIDA') {
-              <div class="aviso advertencia" role="alert">
-                <strong>{{ r.dominio }}</strong> quedó como fallida: el registrador no la aceptó.
-                Puedes enviar una solicitud nueva.
+            @if (r.estado === 'PENDIENTE_REENVIO') {
+              <div class="aviso advertencia" role="status">
+                <app-etiqueta-estado estado="PENDIENTE_REENVIO" etiqueta="Pendiente de reenvío" />
+                <p>
+                  <strong>{{ r.dominio }}</strong> quedó registrada y se reenviará al registrador.
+                  @if (r.causa) {
+                    <br /><small>{{ r.causa }}</small>
+                  }
+                </p>
               </div>
+            } @else if (r.estado === 'RECIBIDA') {
+              <div class="aviso contingencia" role="status">{{ r.mensaje }}</div>
             } @else {
               <div class="aviso exito" role="status">
-                Solicitud de <strong>{{ r.dominio }}</strong> enviada al registrador.
+                <app-etiqueta-estado estado="ENVIADA" etiqueta="Enviada al registrador" />
+                <p>
+                  Solicitud de <strong>{{ r.dominio }}</strong> registrada y enviada.
+                </p>
               </div>
             }
           }
@@ -97,51 +105,12 @@ const ETIQUETAS: Record<string, string> = {
             {{ enviando() ? 'Enviando…' : 'Enviar solicitud' }}
           </button>
         </form>
-
-        <div class="tarjeta sin-relleno">
-          <h2 class="titulo-tabla">Solicitudes enviadas</h2>
-          @if (errorLista(); as e) {
-            <div class="aviso error margen" role="alert">
-              <p>{{ e }}</p>
-              <button type="button" class="boton secundario" (click)="cargar()">Reintentar</button>
-            </div>
-          } @else if (cargando() && filas().length === 0) {
-            <p class="cargando" role="status">Cargando solicitudes…</p>
-          } @else {
-            <app-tabla
-              [columnas]="columnas()"
-              [filas]="filas()"
-              descripcion="Solicitudes de dominio"
-              textoVacio="Aún no has solicitado ningún dominio."
-            >
-              <ng-template appCelda let-fila let-columna="columna">
-                @switch (columna.clave) {
-                  @case ('estado') {
-                    <app-etiqueta-estado
-                      [estado]="fila.estado"
-                      [etiqueta]="etiqueta(fila.estado)"
-                    />
-                  }
-                  @case ('subtitulo') {
-                    {{ fecha(fila.subtitulo) }}
-                  }
-                  @default {
-                    {{ fila[columna.clave] }}
-                  }
-                }
-              </ng-template>
-            </app-tabla>
-          }
-        </div>
       </div>
     </section>
   `,
   styles: `
     .columnas {
-      display: grid;
-      grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
-      gap: 28px;
-      align-items: start;
+      max-width: 640px;
     }
     form.tarjeta {
       display: flex;
@@ -160,27 +129,15 @@ const ETIQUETAS: Record<string, string> = {
       font-size: 13px;
       color: var(--tinta-2);
     }
+    .aviso p {
+      margin: 6px 0 0;
+    }
     .ancho {
       width: 100%;
     }
-    .titulo-tabla {
-      padding: 20px 24px 16px;
-    }
-    .margen {
-      margin: 0 24px 24px;
-    }
-    .cargando {
-      padding: 24px;
-      color: var(--tinta-2);
-    }
-    @media (max-width: 1100px) {
-      .columnas {
-        grid-template-columns: minmax(0, 1fr);
-      }
-    }
   `,
 })
-export class Dominios implements OnInit {
+export class Dominios {
   private readonly api = inject(DominiosApi);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -205,45 +162,14 @@ export class Dominios implements OnInit {
     return this.form.controls.nombre.value.trim() !== '' && this.form.controls.nombre.valid;
   });
 
-  protected readonly filas = signal<ResumenDTO[]>([]);
-  protected readonly cargando = signal(true);
-  protected readonly errorLista = signal<string | null>(null);
   protected readonly enviando = signal(false);
   protected readonly errorGeneral = signal<string | null>(null);
-  protected readonly resultado = signal<{ dominio: string; estado: string } | null>(null);
+  protected readonly resultado = signal<ResultadoSolicitud | null>(null);
 
-  /** La fecha (`subtitulo`) solo aparece si el servidor la trae. */
-  protected readonly columnas = computed<ColumnaTabla[]>(() => [
-    { clave: 'titulo', titulo: 'Dominio' },
-    ...(this.filas().some((f) => f.subtitulo) ? [{ clave: 'subtitulo', titulo: 'Fecha' }] : []),
-    { clave: 'estado', titulo: 'Estado' },
-  ]);
-
-  ngOnInit(): void {
-    this.cargar();
+  constructor() {
     this.form.controls.nombre.valueChanges
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(() => this.resultado.set(null));
-  }
-
-  protected etiqueta(estado: string): string {
-    return ETIQUETAS[estado.toUpperCase()] ?? estado;
-  }
-
-  protected fecha(valor: string): string {
-    return fechaDMA(valor);
-  }
-
-  protected async cargar(): Promise<void> {
-    this.cargando.set(true);
-    this.errorLista.set(null);
-    try {
-      this.filas.set(await firstValueFrom(this.api.solicitudes()));
-    } catch (e) {
-      this.errorLista.set((e as ErrorApi).mensaje);
-    } finally {
-      this.cargando.set(false);
-    }
   }
 
   protected async enviar(): Promise<void> {
@@ -256,22 +182,38 @@ export class Dominios implements OnInit {
     }
     this.enviando.set(true);
     const dominio = this.dominioCompleto();
+    const solicitud = {
+      nombre: this.form.controls.nombre.value.trim().toLowerCase(),
+      extension: this.form.controls.extension.value as ExtensionDominio,
+    };
     try {
-      const r = await firstValueFrom(
-        this.api.solicitar({
-          nombre: this.form.controls.nombre.value.trim().toLowerCase(),
-          extension: this.form.controls.extension.value as ExtensionDominio,
-        }),
-      );
-      if (r.estado !== 'FALLIDA') this.form.controls.nombre.reset('');
-      this.resultado.set({ dominio, estado: r.estado });
-      await this.cargar();
+      const v = await firstValueFrom(this.api.validarSolicitud(solicitud));
+      if (!v.valido) {
+        const e = erroresPorCampo(v.errores);
+        this.errores.fijarTodos(e);
+        this.errorGeneral.set(e[ERROR_GENERAL] ?? null);
+        return;
+      }
+      const registro = await firstValueFrom(this.api.registrarSolicitudDominio(solicitud));
+      if (!registro.exito) {
+        this.errorGeneral.set(registro.mensaje);
+        return;
+      }
+      if (registro.enContingencia) {
+        this.resultado.set({ dominio, estado: 'RECIBIDA', mensaje: registro.mensaje });
+        return;
+      }
+      const envio = await firstValueFrom(this.api.generarYEnviarSolicitudXML(solicitud));
+      // Vaciar el nombre limpia el resultado anterior; el nuevo se fija después.
+      this.form.controls.nombre.reset('');
+      this.resultado.set({
+        dominio,
+        estado: envio.exito ? 'ENVIADA' : 'PENDIENTE_REENVIO',
+        mensaje: registro.mensaje,
+        causa: envio.causa,
+      });
     } catch (e) {
-      const err = e as ErrorApi;
-      const campo = campoDelError(err);
-      if (campo && campo in this.form.controls) this.errores.fijar(campo, err.mensaje);
-      // 503 CONTINGENCIA: lo muestra el banner global.
-      else if (err.codigo !== 'CONTINGENCIA') this.errorGeneral.set(err.mensaje);
+      this.errorGeneral.set((e as ErrorApi).mensaje);
     } finally {
       this.enviando.set(false);
     }

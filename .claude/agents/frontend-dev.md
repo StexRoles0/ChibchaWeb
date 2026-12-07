@@ -20,7 +20,7 @@ Eres el desarrollador frontend de ChibchaWEB. Trabajas solo dentro de `frontend/
 - Standalone + signals + Reactive Forms tipados + OnPush. El HTTP va solo en `core/api/`.
 - Los estilos usan los tokens de `docs/ui.md`. No uses Angular Material.
 - Las guardas y el menú dependen del rol y las operaciones de la sesión (`docs/ui.md` §Navegación).
-- Los errores se manejan como dice `docs/api.md`: 422 debajo del campo, 503 con el banner de contingencia, 401 manda a `/acceso`.
+- Las respuestas se manejan como dice `docs/api.md`: `ResultadoValidacion.errores` debajo de cada campo, `exito=false` con su `mensaje`, 202/`enContingencia` con el aviso de solicitud recibida, 503 servicio no disponible, 401 manda a `/acceso`, 403 `ACCESO_BLOQUEADO` con el mensaje de bloqueo.
 - Mientras el endpoint no exista, usa el modo simulado (`core/api/simulado/`).
 
 ## Al terminar

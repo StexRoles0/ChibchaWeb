@@ -27,7 +27,7 @@ def test_ida_y_vuelta_con_sitio_y_movimientos(
     s = nueva_suscripcion(cliente)
     suscripciones.insertar(s)
     t = Ticket("No carga el correo", CategoriaTicket.CORREO, cliente, nivel_inicial, sitio_afectado=s.sitio)
-    t.escalar(catalogo.buscar_nivel_siguiente(nivel_inicial), empleado_soporte, "Pasa a gestión")
+    assert t.escalar(catalogo.buscar_nivel_siguiente(nivel_inicial), empleado_soporte, "Pasa a gestión")
     id = tickets.insertar(t)
     assert t.id == id and t.movimientos[0].id
     leido = tickets.buscar_por_id(id)
@@ -54,13 +54,22 @@ def test_ida_y_vuelta_con_sitio_y_movimientos(
 
 def test_actualizar_agrega_movimientos_sin_duplicar(tickets, ticket, catalogo, empleado_soporte, nivel_inicial):
     ticket.escalar(catalogo.buscar_nivel_siguiente(nivel_inicial), empleado_soporte, "uno")
-    tickets.actualizar(ticket)
-    tickets.actualizar(ticket)
+    assert tickets.actualizar(ticket) is True
+    assert tickets.actualizar(ticket) is True
     ticket.resolver(empleado_soporte, "listo")
     tickets.actualizar(ticket)
     leido = tickets.buscar_por_id(ticket.id)
-    assert leido.estado is EstadoTicket.RESUELTO and [m.observacion for m in leido.movimientos] == ["uno", "listo"]
+    assert leido.estado is EstadoTicket.RESUELTO and [m.observacion for m in leido.historial()] == ["uno", "listo"]
     assert leido.ultimo_movimiento().resulta_en_resolucion()
+
+
+def test_sitio_afectado_siempre_nulo_en_el_prototipo(tickets, ticket):
+    """D-20: el modelo lo permite (0..1) pero ningún caso de uso lo envía."""
+    assert tickets.buscar_por_id(ticket.id).sitio_afectado is None
+
+
+def test_actualizar_devuelve_false_si_no_existe(tickets, cliente, nivel_inicial):
+    assert tickets.actualizar(Ticket("x", CategoriaTicket.OTRA, cliente, nivel_inicial, id=999999)) is False
 
 
 def test_consultas(tickets, ticket, usuarios, nuevo_cliente, nivel_inicial, empleado_soporte):

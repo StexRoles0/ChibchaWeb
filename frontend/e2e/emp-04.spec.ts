@@ -15,7 +15,9 @@ test.describe('CU-EMP-04 Eliminar empleado', () => {
     await expect(dialogo).toContainText(`Empleado Baja ${u}`);
     const baja = page.waitForResponse((r) => r.url().endsWith(`/api/v1/empleados/${id}`) && r.request().method() === 'DELETE');
     await dialogo.getByRole('button', { name: 'Dar de baja' }).click();
-    expect((await baja).status()).toBe(204);
+    const rb = await baja;
+    expect(rb.status()).toBe(200);
+    expect(await rb.json()).toMatchObject({ exito: true });
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.getByRole('status').filter({ hasText: `Se dio de baja a Empleado Baja ${u}` })).toBeVisible();
 
@@ -25,7 +27,7 @@ test.describe('CU-EMP-04 Eliminar empleado', () => {
     await expect(page.getByRole('button', { name: `Eliminar Empleado Baja ${u}` })).toBeDisabled();
     expect(sql(`SELECT activo FROM usuario WHERE id=${id}`)).toBe('f');
     // Por otro endpoint: el detalle sigue existiendo.
-    const detalle = await page.request.get(`/api/v1/empleados/${id}`);
+    const detalle = await page.request.get(`/api/v1/consultas/EMPLEADO/${id}`);
     expect(detalle.status()).toBe(200);
   });
 

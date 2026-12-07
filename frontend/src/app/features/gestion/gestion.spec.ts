@@ -3,53 +3,68 @@ import { ActivatedRoute, convertToParamMap, provideRouter, Router } from '@angul
 import { of, throwError } from 'rxjs';
 import { ConsultasApi } from '../../core/api/consultas.api';
 import { DistribuidoresApi } from '../../core/api/distribuidores.api';
-import { DetalleDTO, ResumenDTO } from '../../core/api/dto';
+import { ResultadoConsulta, ResultadoOperacion } from '../../core/api/dto';
 import { EmpleadosApi } from '../../core/api/empleados.api';
 import { USUARIOS_SIMULADOS } from '../../core/api/simulado/sesiones';
 import { SesionStore } from '../../core/auth/sesion.store';
-import { ClientesGestion } from './clientes';
 import { DetallePersonal } from './detalle';
 import { FormularioPersonal } from './formulario';
 import { InicioGestion } from './inicio';
 import { ListadoPersonal } from './listado';
 import { GESTION_ROUTES } from './gestion.routes';
 
-const FILAS: ResumenDTO[] = [
-  { id: 1, titulo: 'Ana Gómez', subtitulo: '1001 · Soporte', estado: 'ACTIVO' },
-  { id: 2, titulo: 'Sara Díaz', subtitulo: '1003 · Soporte', estado: 'INACTIVO' },
-];
-const ROLES: ResumenDTO[] = [
-  { id: 1, titulo: 'Gestión', subtitulo: '', estado: 'ACTIVO' },
-  { id: 2, titulo: 'Soporte', subtitulo: '', estado: 'ACTIVO' },
-];
-const DET_EMP: DetalleDTO = {
-  id: 7,
-  titulo: 'Jorge Suárez Ramírez',
-  campos: [
-    'nombre: Jorge Suárez Ramírez',
-    'documento: 1000000007',
-    'correo: jorge@chibchaweb.com',
-    'telefono: 311 222 3344',
-    'idRol: 2',
-    'rol: Soporte',
-    'activo: true',
-    'fechaRegistro: 2026-03-02',
-  ],
+/** Deja correr las promesas del componente (cargas con firstValueFrom) y la detección de cambios. */
+const asentar = async (f: { detectChanges(): void; whenStable(): Promise<unknown> }) => {
+  f.detectChanges();
+  await new Promise((r) => setTimeout(r));
+  await f.whenStable();
 };
-const DET_DIS: DetalleDTO = {
-  id: 10,
-  titulo: 'Andes Digital SAS',
-  campos: [
-    'nombre: Andes Digital SAS',
-    'documento: 900123456',
-    'correo: contacto@andesdigital.co',
-    'telefono: 6015556677',
-    'codigo: DIS-ANDES1',
-    'categoria: Premium',
-    'referidos: 128',
-    'activo: true',
-  ],
-};
+
+const lista = (...registros: string[]): ResultadoConsulta => ({
+  exito: true,
+  registros,
+  detalleRegistro: [],
+});
+const detalle = (...lineas: string[]): ResultadoConsulta => ({
+  exito: true,
+  registros: [],
+  detalleRegistro: lineas,
+});
+
+/** `consultarListado(EMPLEADO)`: `id|nombre|documento|rol|activo` */
+const EMPLEADOS = lista('1|Ana Gómez|1001|Soporte|true', '2|Sara Díaz|1003|Soporte|false');
+/** `consultarListado(DISTRIBUIDOR)`: `id|nombre|codigo|categoria|referidos|activo` */
+const DISTRIBUIDORES = lista(
+  '10|Andes Digital SAS|DIS-ANDES1|Premium|128|true',
+  '11|Carlos Mesa|DIS-CME017|Básica|64|true',
+  '13|Lucía Torres|DIS-LTO008|Básica|0|false',
+);
+const ROLES = lista('1|Gestión', '2|Soporte');
+const DET_EMP = detalle(
+  'nombre: Jorge Suárez Ramírez',
+  'documento: 1000000007',
+  'correo: jorge@chibchaweb.com',
+  'telefono: 311 222 3344',
+  'idCargo: 2',
+  'cargo: Soporte',
+  'activo: true',
+  'fechaRegistro: 2026-03-02',
+);
+const DET_DIS = detalle(
+  'nombre: Andes Digital SAS',
+  'documento: 900123456',
+  'correo: contacto@andesdigital.co',
+  'telefono: 6015556677',
+  'codigo: DIS-ANDES1',
+  'categoria: Premium',
+  'referidos: 128',
+  'fechaProximaLiquidacion: 2026-12-01',
+  'activo: true',
+);
+
+const valida = () => of({ valido: true, errores: [] });
+const op = (o: Partial<ResultadoOperacion> = {}) =>
+  of({ exito: true, mensaje: 'Hecho.', enContingencia: false, ...o });
 
 const el = (f: { nativeElement: unknown }) => f.nativeElement as HTMLElement;
 const esperar = (ms = 0) => new Promise((r) => setTimeout(r, ms));
@@ -89,11 +104,10 @@ function montar(
 
 describe('rutas de gestión (docs/ui.md)', () => {
   const ruta = (p: string) => GESTION_ROUTES.find((r) => r.path === p)!;
-  const guardas = (p: string) => ruta(p).canActivate?.length ?? 0;
 
-  it('todas las rutas M-11 a M-16 tienen guarda y distribuidores usa su propia operación', () => {
+  it('todas las rutas M-11 a M-15 tienen guarda; M-16 ya no está en gestión', () => {
     for (const r of GESTION_ROUTES) expect(r.canActivate?.length).toBe(1);
-    expect(guardas('distribuidores')).toBe(1);
+    expect(GESTION_ROUTES.find((r) => r.path === 'clientes')).toBeUndefined();
     expect(ruta('empleados/nuevo').path).toBe('empleados/nuevo');
     const paths = GESTION_ROUTES.map((r) => r.path);
     expect(paths.indexOf('empleados/nuevo')).toBeLessThan(paths.indexOf('empleados/:id'));
@@ -102,57 +116,63 @@ describe('rutas de gestión (docs/ui.md)', () => {
 });
 
 describe('M-11 Inicio de gestión', () => {
-  it('cuenta los activos de cada listado y enlaza las tres secciones', async () => {
+  it('cuenta empleados y distribuidores activos, con las categorías, y enlaza las secciones', async () => {
     montar(null, {
-      emp: { listar: () => of(FILAS) },
-      dis: { listar: () => of([...FILAS, { ...FILAS[0], id: 3 }]) },
-      con: { basico: () => of([FILAS[0]]) },
+      con: {
+        consultarListado: ((t: string) =>
+          t === 'EMPLEADO' ? of(EMPLEADOS) : of(DISTRIBUIDORES)) as never,
+      },
     });
     const f = TestBed.createComponent(InicioGestion);
-    await f.whenStable();
+    await asentar(f);
     const t = el(f).textContent!;
     expect(t).toContain('Panel de gestión');
     const cifras = Array.from(el(f).querySelectorAll('.cifra')).map((c) => c.textContent!.trim());
-    expect(cifras).toEqual(['1', '2', '1']);
+    expect(cifras).toEqual(['1', '2']);
+    expect(t).toContain('1 Premium · 1 Básicos');
+    expect(el(f).querySelector('a[href="/gestion/empleados"]')).not.toBeNull();
     expect(el(f).querySelector('a[href="/gestion/distribuidores"]')).not.toBeNull();
-    expect(el(f).querySelector('a[href="/gestion/clientes"]')).not.toBeNull();
+    expect(el(f).querySelector('a[href="/soporte/reportar"]')).not.toBeNull();
+    expect(el(f).querySelector('a[href="/gestion/clientes"]')).toBeNull();
   });
 
-  it('si un listado falla, esa tarjeta muestra un guion y las demás siguen', async () => {
+  it('si un listado falla (exito=false), esa tarjeta muestra un guion y la otra sigue', async () => {
     montar(null, {
-      emp: { listar: () => throwError(() => ({ estado: 500, mensaje: 'x' })) },
-      dis: { listar: () => of(FILAS) },
-      con: { basico: () => of(FILAS) },
+      con: {
+        consultarListado: ((t: string) =>
+          t === 'EMPLEADO'
+            ? of({ exito: false, mensaje: 'x', registros: [], detalleRegistro: [] })
+            : of(DISTRIBUIDORES)) as never,
+      },
     });
     const f = TestBed.createComponent(InicioGestion);
-    await f.whenStable();
+    await asentar(f);
     expect(Array.from(el(f).querySelectorAll('.cifra')).map((c) => c.textContent!.trim())).toEqual([
       '—',
-      '1',
-      '1',
+      '2',
     ]);
   });
 
   it('no consulta ni muestra lo que la sesión no puede usar', async () => {
-    const listar = vi.fn(() => of(FILAS));
+    const consultarListado = vi.fn(() => of(EMPLEADOS));
     montar(
       null,
-      { emp: { listar }, dis: { listar }, con: { basico: listar } },
+      { con: { consultarListado } },
       {},
       { ...USUARIOS_SIMULADOS.gestion!, operaciones: ['GESTIONAR_EMPLEADOS'] },
     );
     const f = TestBed.createComponent(InicioGestion);
-    await f.whenStable();
-    expect(listar).toHaveBeenCalledTimes(1);
+    await asentar(f);
+    expect(consultarListado).toHaveBeenCalledTimes(1);
     expect(el(f).querySelectorAll('.cifra').length).toBe(1);
   });
 });
 
 describe('M-12 Empleados / M-15 Distribuidores', () => {
-  it('lista con estado en texto, acciones Ver · Editar · Eliminar y conteo', async () => {
-    montar({ tipo: 'empleado' }, { emp: { listar: () => of(FILAS) } });
+  it('M-12 lista con estado en texto, acciones Ver · Editar · Eliminar y conteo', async () => {
+    montar({ tipo: 'empleado' }, { con: { consultarListado: () => of(EMPLEADOS) } });
     const f = TestBed.createComponent(ListadoPersonal);
-    await f.whenStable();
+    await asentar(f);
     const t = el(f).textContent!;
     expect(t).toContain('Ana Gómez');
     expect(t).toContain('Mostrando 2 registros');
@@ -160,104 +180,140 @@ describe('M-12 Empleados / M-15 Distribuidores', () => {
       'Crear empleado',
     );
     expect(el(f).querySelector('a[href="/gestion/empleados/1/editar"]')).not.toBeNull();
-    const etiquetas = Array.from(el(f).querySelectorAll('.etiqueta')).map((e) => e.textContent);
-    expect(etiquetas).toEqual(['Activo', 'Inactivo']);
+    expect(Array.from(el(f).querySelectorAll('.etiqueta')).map((e) => e.textContent)).toEqual([
+      'Activo',
+      'Inactivo',
+    ]);
     // un registro ya dado de baja no se puede eliminar de nuevo
-    const eliminar = Array.from(el(f).querySelectorAll<HTMLButtonElement>('.peligro'));
-    expect(eliminar.map((b) => b.disabled)).toEqual([false, true]);
+    expect(
+      Array.from(el(f).querySelectorAll<HTMLButtonElement>('.peligro')).map((b) => b.disabled),
+    ).toEqual([false, true]);
   });
 
-  it('M-15 usa la API de distribuidores y sus rutas', async () => {
-    const listar = vi.fn(() => of([FILAS[0]]));
-    montar({ tipo: 'distribuidor' }, { dis: { listar }, emp: { listar: vi.fn() } });
+  it('M-15 pide DISTRIBUIDOR y muestra la columna Categoría (Básica / Premium)', async () => {
+    const consultarListado = vi.fn(() => of(DISTRIBUIDORES));
+    montar({ tipo: 'distribuidor' }, { con: { consultarListado } });
     const f = TestBed.createComponent(ListadoPersonal);
-    await f.whenStable();
-    expect(listar).toHaveBeenCalledWith('');
+    await asentar(f);
+    expect(consultarListado).toHaveBeenCalledWith('DISTRIBUIDOR');
     expect(el(f).querySelector('h1')?.textContent).toBe('Distribuidores');
     expect(el(f).querySelector('a[href="/gestion/distribuidores/nuevo"]')).not.toBeNull();
-    expect(el(f).textContent).toContain('Mostrando 1 registro');
+    const cabeceras = Array.from(el(f).querySelectorAll('th')).map((h) => h.textContent!.trim());
+    expect(cabeceras).toContain('Categoría');
+    expect(cabeceras).toContain('Referidos');
+    const filas = Array.from(el(f).querySelectorAll('tbody tr')).map((r) =>
+      r.textContent!.replace(/\s+/g, ' '),
+    );
+    expect(filas[0]).toContain('DIS-ANDES1 128 Premium');
+    expect(filas[1]).toContain('DIS-CME017 64 Básica');
+    expect(el(f).textContent).toContain('Mostrando 3 registros');
   });
 
-  it('lista vacía y búsqueda sin resultados muestran su estado', async () => {
-    const listar = vi.fn(() => of([] as ResumenDTO[]));
-    montar({ tipo: 'empleado' }, { emp: { listar } });
+  it('la búsqueda es local: no vuelve a pedir el listado y filtra por nombre', async () => {
+    const consultarListado = vi.fn(() => of(EMPLEADOS));
+    montar({ tipo: 'empleado' }, { con: { consultarListado } });
     const f = TestBed.createComponent(ListadoPersonal);
-    await f.whenStable();
-    expect(el(f).textContent).toContain('Aún no hay empleados registrados.');
+    await asentar(f);
+    escribir(el(f).querySelector<HTMLInputElement>('#buscar')!, 'sara');
+    await asentar(f);
+    expect(consultarListado).toHaveBeenCalledTimes(1);
+    expect(el(f).textContent).toContain('Mostrando 1 registro');
+    expect(el(f).textContent).toContain('Sara Díaz');
+    expect(el(f).textContent).not.toContain('Ana Gómez');
     escribir(el(f).querySelector<HTMLInputElement>('#buscar')!, 'zzz');
-    await esperar(400);
-    await f.whenStable();
-    expect(listar).toHaveBeenLastCalledWith('zzz');
+    await asentar(f);
     expect(el(f).textContent).toContain('Ningún empleado coincide con la búsqueda.');
   });
 
-  it('error de carga: aviso con Reintentar', async () => {
-    let falla = true;
-    const listar = vi.fn(() =>
-      falla ? throwError(() => ({ estado: 500, mensaje: 'Servidor caído' })) : of(FILAS),
-    );
-    montar({ tipo: 'empleado' }, { emp: { listar } });
+  it('lista vacía muestra su estado', async () => {
+    montar({ tipo: 'empleado' }, { con: { consultarListado: () => of(lista()) } });
     const f = TestBed.createComponent(ListadoPersonal);
-    await f.whenStable();
-    expect(el(f).querySelector('.aviso.error')?.textContent).toContain('Servidor caído');
+    await asentar(f);
+    expect(el(f).textContent).toContain('Aún no hay empleados registrados.');
+  });
+
+  it('exito=false y error de carga: aviso con Reintentar', async () => {
+    let falla = true;
+    const consultarListado = vi.fn(() =>
+      falla
+        ? of({
+            exito: false,
+            mensaje: 'El listado no pudo obtenerse.',
+            registros: [],
+            detalleRegistro: [],
+          })
+        : of(EMPLEADOS),
+    );
+    montar({ tipo: 'empleado' }, { con: { consultarListado } });
+    const f = TestBed.createComponent(ListadoPersonal);
+    await asentar(f);
+    expect(el(f).querySelector('.aviso.error')?.textContent).toContain('no pudo obtenerse');
     falla = false;
     boton(el(f), 'Reintentar').click();
-    await f.whenStable();
+    await asentar(f);
     expect(el(f).textContent).toContain('Ana Gómez');
     expect(el(f).querySelector('.aviso.error')).toBeNull();
   });
 
-  it('eliminar: pide confirmación, llama DELETE, avisa y recarga; cancelar no elimina', async () => {
-    const eliminar = vi.fn(() => of(undefined));
-    const listar = vi.fn(() => of(FILAS));
-    montar({ tipo: 'empleado' }, { emp: { listar, eliminar } });
+  it('eliminar: pide confirmación, llama eliminarEmpleado, avisa y recarga; cancelar no elimina', async () => {
+    const eliminarEmpleado = vi.fn(() => op());
+    const consultarListado = vi.fn(() => of(EMPLEADOS));
+    montar({ tipo: 'empleado' }, { con: { consultarListado }, emp: { eliminarEmpleado } });
     const f = TestBed.createComponent(ListadoPersonal);
-    await f.whenStable();
+    await asentar(f);
     el(f).querySelector<HTMLButtonElement>('.peligro')!.click();
-    await f.whenStable();
+    await asentar(f);
     const dialogo = el(f).querySelector<HTMLElement>('[role="dialog"]')!;
     expect(dialogo.textContent).toContain('Ana Gómez');
     expect(dialogo.textContent).toContain('La baja es lógica');
     boton(dialogo, 'Cancelar').click();
-    await f.whenStable();
-    expect(eliminar).not.toHaveBeenCalled();
+    await asentar(f);
+    expect(eliminarEmpleado).not.toHaveBeenCalled();
     expect(el(f).querySelector('[role="dialog"]')).toBeNull();
 
     el(f).querySelector<HTMLButtonElement>('.peligro')!.click();
-    await f.whenStable();
+    await asentar(f);
     boton(el(f).querySelector<HTMLElement>('[role="dialog"]')!, 'Dar de baja').click();
-    await f.whenStable();
-    expect(eliminar).toHaveBeenCalledWith(1);
-    expect(listar).toHaveBeenCalledTimes(2);
+    await asentar(f);
+    expect(eliminarEmpleado).toHaveBeenCalledWith(1);
+    expect(consultarListado).toHaveBeenCalledTimes(2);
     expect(el(f).querySelector('.aviso.exito')?.textContent).toContain(
       'Se dio de baja a Ana Gómez',
     );
     expect(el(f).querySelector('[role="dialog"]')).toBeNull();
   });
 
-  it('eliminar con error 404/503: el mensaje queda dentro del diálogo', async () => {
+  it('eliminar distribuidor usa eliminarDistribuidor', async () => {
+    const eliminarDistribuidor = vi.fn(() => op());
+    montar(
+      { tipo: 'distribuidor' },
+      { con: { consultarListado: () => of(DISTRIBUIDORES) }, dis: { eliminarDistribuidor } },
+    );
+    const f = TestBed.createComponent(ListadoPersonal);
+    await asentar(f);
+    el(f).querySelector<HTMLButtonElement>('.peligro')!.click();
+    await asentar(f);
+    boton(el(f).querySelector<HTMLElement>('[role="dialog"]')!, 'Dar de baja').click();
+    await asentar(f);
+    expect(eliminarDistribuidor).toHaveBeenCalledWith(10);
+  });
+
+  it('eliminar con exito=false: el mensaje queda dentro del diálogo', async () => {
     montar(
       { tipo: 'empleado' },
       {
-        emp: {
-          listar: () => of(FILAS),
-          eliminar: () =>
-            throwError(() => ({
-              estado: 503,
-              codigo: 'CONTINGENCIA',
-              mensaje: 'Modo contingencia',
-            })),
-        },
+        con: { consultarListado: () => of(EMPLEADOS) },
+        emp: { eliminarEmpleado: () => op({ exito: false, mensaje: 'Ya está inactivo.' }) },
       },
     );
     const f = TestBed.createComponent(ListadoPersonal);
-    await f.whenStable();
+    await asentar(f);
     el(f).querySelector<HTMLButtonElement>('.peligro')!.click();
-    await f.whenStable();
+    await asentar(f);
     boton(el(f).querySelector<HTMLElement>('[role="dialog"]')!, 'Dar de baja').click();
-    await f.whenStable();
+    await asentar(f);
     expect(el(f).querySelector('[role="dialog"] .aviso.error')?.textContent).toContain(
-      'Modo contingencia',
+      'Ya está inactivo.',
     );
   });
 });
@@ -269,7 +325,7 @@ describe('M-13 Formulario de empleado / distribuidor', () => {
       documento: '1098765432',
       correo: 'marcela@chibchaweb.com',
       telefono: '3101234567',
-      idRol: '2',
+      idCargo: '2',
       ...extra,
     };
     for (const [k, valor] of Object.entries(v)) {
@@ -279,157 +335,190 @@ describe('M-13 Formulario de empleado / distribuidor', () => {
   };
 
   it('vacío: no envía, marca los campos y muestra "Faltan campos obligatorios"', async () => {
-    const crear = vi.fn();
-    montar({ tipo: 'empleado' }, { emp: { roles: () => of(ROLES), crear } });
+    const validarEmpleado = vi.fn();
+    montar({ tipo: 'empleado' }, { emp: { consultarRoles: () => of(ROLES), validarEmpleado } });
     const f = TestBed.createComponent(FormularioPersonal);
-    await f.whenStable();
+    await asentar(f);
     expect(el(f).querySelector('h1')?.textContent).toContain('Crear empleado');
-    expect(el(f).querySelectorAll('#idRol option').length).toBe(3);
+    expect(el(f).querySelectorAll('#idCargo option').length).toBe(3);
     boton(el(f), 'Guardar').click();
-    await f.whenStable();
-    expect(crear).not.toHaveBeenCalled();
+    await asentar(f);
+    expect(validarEmpleado).not.toHaveBeenCalled();
     expect(el(f).querySelector('.aviso.error')?.textContent).toContain('Faltan campos');
     expect(el(f).querySelectorAll('.campo .error').length).toBeGreaterThanOrEqual(4);
   });
 
-  it('crea con POST (cuerpo EmpleadoDTO) y va al detalle con el aviso', async () => {
-    const crear = vi.fn(() => of({ id: 9 }));
-    montar({ tipo: 'empleado' }, { emp: { roles: () => of(ROLES), crear } });
+  it('valida (validarEmpleado), crea con DatosEmpleado y va al detalle con el mensaje', async () => {
+    const validarEmpleado = vi.fn(valida);
+    const crearEmpleado = vi.fn(() => op({ idGenerado: 9, mensaje: 'Empleado creado.' }));
+    montar(
+      { tipo: 'empleado' },
+      { emp: { consultarRoles: () => of(ROLES), validarEmpleado, crearEmpleado } },
+    );
     const nav = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
     const f = TestBed.createComponent(FormularioPersonal);
-    await f.whenStable();
+    await asentar(f);
     llenar(f);
     boton(el(f), 'Guardar').click();
-    await f.whenStable();
-    expect(crear).toHaveBeenCalledWith({
+    await asentar(f);
+    const datos = {
       nombre: 'Marcela Cruz',
       documento: '1098765432',
       correo: 'marcela@chibchaweb.com',
       telefono: '3101234567',
-      idRol: 2,
-    });
+      idCargo: 2,
+    };
+    expect(validarEmpleado).toHaveBeenCalledWith(datos);
+    expect(crearEmpleado).toHaveBeenCalledWith(datos);
     expect(nav).toHaveBeenCalledWith(['/gestion/empleados', 9], {
       state: { aviso: 'Empleado creado.' },
     });
   });
 
-  it('409 DUPLICADO y 422 con campo salen debajo del campo; limpian al editar', async () => {
-    const crear = vi
-      .fn()
-      .mockReturnValueOnce(
-        throwError(() => ({
-          estado: 409,
-          codigo: 'DUPLICADO',
-          campo: 'correo',
-          mensaje: 'Ya existe un usuario con ese correo.',
-        })),
-      )
-      .mockReturnValueOnce(
-        throwError(() => ({
-          estado: 422,
-          codigo: 'VALIDACION',
-          campo: 'documento',
-          mensaje: 'El documento no es válido.',
-        })),
-      );
-    montar({ tipo: 'empleado' }, { emp: { roles: () => of(ROLES), crear } });
-    const f = TestBed.createComponent(FormularioPersonal);
-    await f.whenStable();
-    llenar(f);
-    boton(el(f), 'Guardar').click();
-    await f.whenStable();
-    const correo = el(f).querySelector('#correo')!.closest('.campo')!;
-    expect(correo.querySelector('.error')?.textContent).toContain('ese correo');
-    escribir(el(f).querySelector<HTMLInputElement>('#correo')!, 'otro@chibchaweb.com');
-    await f.whenStable();
-    expect(correo.querySelector('.error')).toBeNull();
-    boton(el(f), 'Guardar').click();
-    await f.whenStable();
-    expect(el(f).querySelector('#documento')!.closest('.campo')!.textContent).toContain(
-      'El documento no es válido.',
-    );
-    expect(el(f).querySelector('.acciones')!.previousElementSibling?.classList).not.toContain(
-      'aviso',
-    );
-  });
-
-  it('error sin campo (503) va al aviso sobre los botones', async () => {
+  it('los errores de validación salen bajo su campo, se limpian al editar y no se crea', async () => {
+    const crearEmpleado = vi.fn();
     montar(
       { tipo: 'empleado' },
       {
         emp: {
-          roles: () => of(ROLES),
-          crear: () =>
-            throwError(() => ({ estado: 503, codigo: 'CONTINGENCIA', mensaje: 'En contingencia' })),
+          consultarRoles: () => of(ROLES),
+          validarEmpleado: () =>
+            of({
+              valido: false,
+              errores: ['documento: El documento no es válido.', 'correo: Correo inválido'],
+            }),
+          crearEmpleado,
         },
       },
     );
     const f = TestBed.createComponent(FormularioPersonal);
-    await f.whenStable();
+    await asentar(f);
     llenar(f);
     boton(el(f), 'Guardar').click();
-    await f.whenStable();
-    expect(el(f).querySelector('.aviso.error')?.textContent).toContain('En contingencia');
+    await asentar(f);
+    expect(el(f).querySelector('#documento')!.closest('.campo')!.textContent).toContain(
+      'El documento no es válido.',
+    );
+    const correo = el(f).querySelector('#correo')!.closest('.campo')!;
+    expect(correo.querySelector('.error')?.textContent).toContain('Correo inválido');
+    escribir(el(f).querySelector<HTMLInputElement>('#correo')!, 'otro@chibchaweb.com');
+    await asentar(f);
+    expect(correo.querySelector('.error')).toBeNull();
+    expect(crearEmpleado).not.toHaveBeenCalled();
   });
 
-  it('editar: carga el detalle (PUT al guardar) y 404 muestra "no encontrado"', async () => {
-    const modificar = vi.fn(() => of(undefined));
+  it('correo o documento repetido llega como exito=false y su mensaje va sobre los botones', async () => {
     montar(
       { tipo: 'empleado' },
-      { emp: { roles: () => of(ROLES), detalle: () => of(DET_EMP), modificar } },
+      {
+        emp: {
+          consultarRoles: () => of(ROLES),
+          validarEmpleado: valida,
+          crearEmpleado: () =>
+            op({ exito: false, mensaje: 'Ya existe un usuario con ese correo.' }),
+        },
+      },
+    );
+    const nav = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+    const f = TestBed.createComponent(FormularioPersonal);
+    await asentar(f);
+    llenar(f);
+    boton(el(f), 'Guardar').click();
+    await asentar(f);
+    expect(el(f).querySelector('.aviso.error')?.textContent).toContain('ese correo');
+    expect(nav).not.toHaveBeenCalled();
+  });
+
+  it('enContingencia: vuelve al listado con el aviso de solicitud recibida', async () => {
+    montar(
+      { tipo: 'empleado' },
+      {
+        emp: {
+          consultarRoles: () => of(ROLES),
+          validarEmpleado: valida,
+          crearEmpleado: () =>
+            op({ enContingencia: true, mensaje: 'Solicitud recibida; se confirmará en breve.' }),
+        },
+      },
+    );
+    const nav = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
+    const f = TestBed.createComponent(FormularioPersonal);
+    await asentar(f);
+    llenar(f);
+    boton(el(f), 'Guardar').click();
+    await asentar(f);
+    expect(nav).toHaveBeenCalledWith(['/gestion/empleados'], {
+      state: { aviso: 'Solicitud recibida; se confirmará en breve.' },
+    });
+  });
+
+  it('editar: carga el detalle (idCargo) y modifica con modificarEmpleado', async () => {
+    const modificarEmpleado = vi.fn(() => op());
+    montar(
+      { tipo: 'empleado' },
+      {
+        emp: { consultarRoles: () => of(ROLES), validarEmpleado: valida, modificarEmpleado },
+        con: { consultarDetalle: () => of(DET_EMP) },
+      },
       { id: '7' },
     );
     const nav = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
     const f = TestBed.createComponent(FormularioPersonal);
-    await f.whenStable();
+    await asentar(f);
     await esperar();
-    await f.whenStable();
+    await asentar(f);
     expect(el(f).querySelector('h1')?.textContent).toContain('Editar empleado');
     expect(el(f).querySelector<HTMLInputElement>('#documento')!.value).toBe('1000000007');
-    expect(el(f).querySelector<HTMLSelectElement>('#idRol')!.value).toBe('2');
+    expect(el(f).querySelector<HTMLSelectElement>('#idCargo')!.value).toBe('2');
     boton(el(f), 'Guardar').click();
-    await f.whenStable();
-    expect(modificar).toHaveBeenCalledWith(7, expect.objectContaining({ idRol: 2 }));
-    expect(nav).toHaveBeenCalled();
+    await asentar(f);
+    expect(modificarEmpleado).toHaveBeenCalledWith(7, expect.objectContaining({ idCargo: 2 }));
+    expect(nav).toHaveBeenCalledWith(['/gestion/empleados', 7], expect.anything());
   });
 
   it('editar un id inexistente muestra el estado 404 con enlace al listado', async () => {
     montar(
       { tipo: 'empleado' },
       {
-        emp: {
-          roles: () => of(ROLES),
-          detalle: () => throwError(() => ({ estado: 404, codigo: 'NO_ENCONTRADO', mensaje: 'x' })),
+        emp: { consultarRoles: () => of(ROLES) },
+        con: {
+          consultarDetalle: () =>
+            throwError(() => ({ estado: 404, codigo: 'NO_ENCONTRADO', mensaje: 'x' })),
         },
       },
       { id: '99' },
     );
     const f = TestBed.createComponent(FormularioPersonal);
-    await f.whenStable();
+    await asentar(f);
     await esperar();
-    await f.whenStable();
+    await asentar(f);
     expect(el(f).textContent).toContain('No encontramos el empleado que buscas');
     expect(el(f).querySelector('form')).toBeNull();
     expect(el(f).querySelector('a[href="/gestion/empleados"]')).not.toBeNull();
   });
 
-  it('modo distribuidor: sin cargo, POST de DistribuidorDTO y muestra el código asignado', async () => {
-    const crear = vi.fn(() => of({ id: 4, codigo: 'DIS-ABC123' }));
-    montar({ tipo: 'distribuidor' }, { dis: { crear }, emp: { roles: vi.fn() } });
+  it('modo distribuidor: sin cargo, validarDistribuidor + crearDistribuidor y navega al detalle', async () => {
+    const validarDistribuidor = vi.fn(valida);
+    const crearDistribuidor = vi.fn(() =>
+      op({ idGenerado: 4, mensaje: 'Distribuidor creado. Código asignado: DIS-ABC123.' }),
+    );
+    montar({ tipo: 'distribuidor' }, { dis: { validarDistribuidor, crearDistribuidor } });
     const nav = vi.spyOn(TestBed.inject(Router), 'navigate').mockResolvedValue(true);
     const f = TestBed.createComponent(FormularioPersonal);
-    await f.whenStable();
-    expect(el(f).querySelector('#idRol')).toBeNull();
+    await asentar(f);
+    expect(el(f).querySelector('#idCargo')).toBeNull();
     expect(el(f).querySelector('h1')?.textContent).toContain('Crear distribuidor');
     llenar(f);
     boton(el(f), 'Guardar').click();
-    await f.whenStable();
-    expect(crear).toHaveBeenCalledWith({
+    await asentar(f);
+    const datos = {
       nombre: 'Marcela Cruz',
       documento: '1098765432',
       correo: 'marcela@chibchaweb.com',
       telefono: '3101234567',
-    });
+    };
+    expect(validarDistribuidor).toHaveBeenCalledWith(datos);
+    expect(crearDistribuidor).toHaveBeenCalledWith(datos);
     expect(nav).toHaveBeenCalledWith(['/gestion/distribuidores', 4], {
       state: { aviso: 'Distribuidor creado. Código asignado: DIS-ABC123.' },
     });
@@ -438,9 +527,9 @@ describe('M-13 Formulario de empleado / distribuidor', () => {
 
 describe('M-14 Detalle', () => {
   it('empleado: datos, cargo y estado, solo con campos del contrato', async () => {
-    montar({ tipo: 'empleado' }, { emp: { detalle: () => of(DET_EMP) } }, { id: '7' });
+    montar({ tipo: 'empleado' }, { con: { consultarDetalle: () => of(DET_EMP) } }, { id: '7' });
     const f = TestBed.createComponent(DetallePersonal);
-    await f.whenStable();
+    await asentar(f);
     const t = el(f).textContent!;
     expect(t).toContain('Jorge Suárez Ramírez');
     expect(t).toContain('Empleado · activo desde 2026');
@@ -451,117 +540,57 @@ describe('M-14 Detalle', () => {
     expect(el(f).querySelector('a[href$="/editar"]')).not.toBeNull();
   });
 
-  it('distribuidor: código, categoría y referidos', async () => {
-    montar({ tipo: 'distribuidor' }, { dis: { detalle: () => of(DET_DIS) } }, { id: '10' });
+  it('distribuidor: código, categoría, referidos y próxima liquidación', async () => {
+    const consultarDetalle = vi.fn(() => of(DET_DIS));
+    montar({ tipo: 'distribuidor' }, { con: { consultarDetalle } }, { id: '10' });
     const f = TestBed.createComponent(DetallePersonal);
-    await f.whenStable();
+    await asentar(f);
+    expect(consultarDetalle).toHaveBeenCalledWith('DISTRIBUIDOR', 10);
     expect(el(f).querySelector('.codigo')?.textContent).toBe('DIS-ANDES1');
     expect(el(f).textContent).toContain('Premium');
     expect(el(f).textContent).toContain('128');
+    expect(el(f).textContent).toContain('1 dic 2026');
   });
 
   it('404 → no encontrado', async () => {
     montar(
       { tipo: 'empleado' },
-      { emp: { detalle: () => throwError(() => ({ estado: 404, mensaje: 'x' })) } },
+      { con: { consultarDetalle: () => throwError(() => ({ estado: 404, mensaje: 'x' })) } },
       { id: '1' },
     );
     const f = TestBed.createComponent(DetallePersonal);
-    await f.whenStable();
+    await asentar(f);
     expect(el(f).textContent).toContain('No encontramos el empleado que buscas');
   });
 
   it('Eliminar confirma, da de baja y recarga el detalle inactivo', async () => {
     let activo = 'true';
-    const eliminar = vi.fn(() => {
+    const eliminarEmpleado = vi.fn(() => {
       activo = 'false';
-      return of(undefined);
+      return op({ mensaje: 'Se dio de baja al empleado.' });
     });
-    const detalle = vi.fn(() =>
-      of({
-        ...DET_EMP,
-        campos: [...DET_EMP.campos.filter((c) => !c.startsWith('activo')), `activo: ${activo}`],
-      }),
+    const consultarDetalle = vi.fn(() =>
+      of(
+        detalle(
+          ...DET_EMP.detalleRegistro.filter((c) => !c.startsWith('activo')),
+          `activo: ${activo}`,
+        ),
+      ),
     );
-    montar({ tipo: 'empleado' }, { emp: { detalle, eliminar } }, { id: '7' });
+    montar(
+      { tipo: 'empleado' },
+      { con: { consultarDetalle }, emp: { eliminarEmpleado } },
+      { id: '7' },
+    );
     const f = TestBed.createComponent(DetallePersonal);
-    await f.whenStable();
+    await asentar(f);
     boton(el(f), 'Eliminar').click();
-    await f.whenStable();
+    await asentar(f);
     boton(el(f).querySelector<HTMLElement>('[role="dialog"]')!, 'Dar de baja').click();
-    await f.whenStable();
-    expect(eliminar).toHaveBeenCalledWith(7);
+    await asentar(f);
+    expect(eliminarEmpleado).toHaveBeenCalledWith(7);
     expect(el(f).textContent).toContain('Empleado · dado de baja');
     expect(el(f).querySelector('.etiqueta')?.textContent).toBe('Inactivo');
     expect(boton(el(f), 'Eliminar').disabled).toBe(true);
-  });
-});
-
-describe('M-16 Clientes', () => {
-  const CLI: ResumenDTO[] = [
-    { id: 1, titulo: 'Steven Navarro', subtitulo: 'steven@correo.co · cafe', estado: 'ACTIVO' },
-  ];
-  const DET_CLI: DetalleDTO = {
-    id: 1,
-    titulo: 'Steven Navarro',
-    campos: [
-      'nombre: Steven Navarro',
-      'correo: steven@correo.co',
-      'telefono: 300',
-      'lineaResidencia: Calle 1',
-      'ciudadResidencia: Sogamoso',
-      'lineaFacturacion: Calle 1',
-      'ciudadFacturacion: Sogamoso',
-      'tarjeta: VISA •••• 1111',
-      'vencimiento: 2028-08-01',
-      'sitio: cafe.chibchaweb.com',
-      'plataforma: UNIX',
-      'paquete: Chibcha-Platino',
-      'plan: Anual',
-      'montoPeriodo: 204.00',
-      'fechaCorte: 2027-09-14',
-      'distribuidor: ',
-      'activo: true',
-    ],
-  };
-
-  it('lista con filtro y "Ver detalle" abre el panel lateral con GET /consultas/CLIENTE/{id}', async () => {
-    const detalle = vi.fn(() => of(DET_CLI));
-    const basico = vi.fn(() => of(CLI));
-    montar(null, { con: { basico, detalle } });
-    const f = TestBed.createComponent(ClientesGestion);
-    await f.whenStable();
-    expect(basico).toHaveBeenCalledWith('CLIENTE', '');
-    expect(el(f).querySelector('aside')).toBeNull();
-    boton(el(f), 'Ver detalle').click();
-    await f.whenStable();
-    expect(detalle).toHaveBeenCalledWith('CLIENTE', 1);
-    const panel = el(f).querySelector('aside')!;
-    expect(panel.textContent).toContain('cafe.chibchaweb.com');
-    expect(panel.textContent).toContain('Sin distribuidor');
-    expect(panel.textContent).toContain('VISA •••• 1111 · vence 08/28');
-    boton(panel as HTMLElement, 'Cerrar').click();
-    await f.whenStable();
-    expect(el(f).querySelector('aside')).toBeNull();
-  });
-
-  it('detalle 404: el panel lo indica; sin clientes: texto de vacío', async () => {
-    montar(null, {
-      con: {
-        basico: () => of(CLI),
-        detalle: () => throwError(() => ({ estado: 404, codigo: 'NO_ENCONTRADO', mensaje: 'x' })),
-      },
-    });
-    const f = TestBed.createComponent(ClientesGestion);
-    await f.whenStable();
-    boton(el(f), 'Ver detalle').click();
-    await f.whenStable();
-    expect(el(f).querySelector('aside .aviso.error')?.textContent).toContain('ya no existe');
-
-    TestBed.resetTestingModule();
-    montar(null, { con: { basico: () => of([]) } });
-    const g = TestBed.createComponent(ClientesGestion);
-    await g.whenStable();
-    expect(el(g).textContent).toContain('Aún no hay clientes registrados.');
   });
 });

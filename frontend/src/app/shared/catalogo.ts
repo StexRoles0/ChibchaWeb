@@ -1,4 +1,3 @@
-import { ResumenDTO } from '../core/api/dto';
 import { decimalACentavos, descuentoAPuntosBasicos } from './monto';
 
 export interface Paquete {
@@ -16,22 +15,23 @@ export interface Plan {
   descuentoPuntosBasicos: number;
 }
 
-/** `GET /catalogo/paquetes`: subtitulo = "10.00". */
-export function aPaquete(r: ResumenDTO): Paquete {
+/** `GET /catalogo/paquetes`: líneas `id|nombre|tarifaMensual|descripcion`. */
+export function aPaquete(campos: string[]): Paquete {
+  const [id, nombre, tarifa] = campos;
   return {
-    id: r.id,
-    nombre: r.titulo,
-    tarifa: r.subtitulo,
-    tarifaCentavos: decimalACentavos(r.subtitulo),
+    id: Number(id),
+    nombre,
+    tarifa,
+    tarifaCentavos: decimalACentavos(tarifa),
   };
 }
 
-/** `GET /catalogo/planes`: subtitulo = "3|0.05" (meses|descuento). */
-export function aPlan(r: ResumenDTO): Plan {
-  const [meses, descuento] = r.subtitulo.split('|');
+/** `GET /catalogo/planes`: líneas `id|nombre|meses|descuento`. */
+export function aPlan(campos: string[]): Plan {
+  const [id, nombre, meses, descuento] = campos;
   return {
-    id: r.id,
-    nombre: r.titulo,
+    id: Number(id),
+    nombre,
     meses: Number(meses),
     descuentoPuntosBasicos: descuentoAPuntosBasicos(descuento ?? '0'),
   };

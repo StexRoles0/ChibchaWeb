@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date
 from typing import Any
 
 from django.db import transaction
@@ -15,6 +15,7 @@ from chibchaweb.dominio.respaldo import GestorContingencia
 from chibchaweb.persistencia.mapeadores._cargador import (
     RELACIONES_CLIENTE,
     Cargador,
+    categoria_a_columna,
     cifrar_numero,
 )
 from chibchaweb.persistencia.mapeadores.base import (
@@ -23,7 +24,6 @@ from chibchaweb.persistencia.mapeadores.base import (
     a_fecha_hora,
     a_json,
     actualizado,
-    con_contingencia,
     de_json,
     iso,
     traducir_fallas_de_lectura,
@@ -31,7 +31,6 @@ from chibchaweb.persistencia.mapeadores.base import (
     traducir_unico,
 )
 from chibchaweb.persistencia.modelos_orm import (
-    ZONA,
     ClienteOrm,
     CuentaAccesoOrm,
     DireccionOrm,
@@ -51,40 +50,36 @@ _TIPOS = ((Cliente, "CLIENTE"), (Empleado, "EMPLEADO"), (Distribuidor, "DISTRIBU
 class MapeadorUsuario(Mapeador[Usuario], RepositorioUsuario):
     """Respalda los datos sensibles del cliente ante una caída de la BD (RT04)."""
 
-    def __init__(self, gestor: GestorContingencia):
-        super().__init__("usuario")
-        self._gestor = gestor
+    _RAIZ = "Usuario"
 
-    @property
-    def gestor(self) -> GestorContingencia:
-        return self._gestor
+    def __init__(self, gestor: GestorContingencia):
+        super().__init__("usuario", gestor)
 
     # --- Mapeador<Usuario> ----------------------------------------------------------------------
     def insertar(self, objeto: Usuario) -> int:
-        datos = self._a_datos(objeto, "insertar", con_ids=False)
-        respaldo = a_json(datos)  # antes de escribir: los ids que asigne la BD no forman parte del respaldo
-        datos.pop(
-            "suscripciones", None
-        )  # solo viajan en el respaldo: en el flujo normal las guarda MapeadorSuscripcion
+        datos = self._a_datos(objeto, "insertar")
+        # Las suscripciones solo viajan en el respaldo: en el flujo normal las guarda MapeadorSuscripcion.
+        datos.pop("suscripciones", None)
 
         def accion() -> int:
             traducir_unico(lambda: self._escribir_insertar(datos))
             return datos["id"]
 
-        id = con_contingencia(self._gestor, "Usuario.insertar", lambda: respaldo, accion)
+        id = self._escribir("insertar", objeto, accion)
         self._asignar_ids(objeto, datos)
         return id
 
-    def actualizar(self, objeto: Usuario) -> None:
-        datos = self._a_datos(objeto, "actualizar", con_ids=True)
-        respaldo = a_json(datos)
-        con_contingencia(
-            self._gestor,
-            "Usuario.actualizar",
-            lambda: respaldo,
-            lambda: traducir_unico(lambda: self._escribir_actualizar(datos)),
-        )
+    def actualizar(self, objeto: Usuario) -> bool:
+        datos = self._a_datos(objeto, "actualizar")
+        try:
+            self._escribir("actualizar", objeto, lambda: traducir_unico(lambda: self._escribir_actualizar(datos)))
+        except NoEncontradoError:
+            return False
         self._asignar_ids(objeto, datos)
+        return True
+
+    def _a_contenido(self, operacion: str, objeto: Usuario) -> str:
+        return a_json(self._a_datos(objeto, operacion))
 
     def buscar_por_id(self, id: int) -> Usuario:
         usuarios = self._cargador().usuarios([id])
@@ -110,10 +105,6 @@ class MapeadorUsuario(Mapeador[Usuario], RepositorioUsuario):
             return None
         return self._cargador().distribuidores([fila])[0]
 
-    def inactivar(self, id: int) -> None:
-        filas = UsuarioOrm.objects.filter(id=id).update(activo=False, fecha_modificacion=datetime.now(ZONA))
-        actualizado(filas, "el usuario", id)
-
     def buscar_por_correo(self, correo: str) -> Usuario | None:
         fila = UsuarioOrm.objects.filter(correo=(correo or "").strip().lower()).first()
         return self._uno(fila.id) if fila else None
@@ -127,6 +118,11 @@ class MapeadorUsuario(Mapeador[Usuario], RepositorioUsuario):
     def buscar_distribuidores(self, filtro: str) -> list[Distribuidor]:
         return self._cargar(self._filtrar(UsuarioOrm.objects.filter(tipo="DISTRIBUIDOR"), filtro))  # type: ignore[return-value]
 
+    def buscar_distribuidores_por_liquidar(self, fecha: date) -> list[Distribuidor]:
+        """Con sus referidos, las suscripciones y los pagos de estos: ``liquidar`` los necesita (RN-26)."""
+        filas = DistribuidorOrm.objects.filter(fecha_proxima_liquidacion__lte=fecha).select_related("usuario")
+        return self._cargador().distribuidores(filas.order_by("pk"), con_referidos=True, con_suscripciones=True)
+
     @traducir_restauracion
     def restaurar(self, contenido: str) -> None:
         """Reinserta o actualiza el agregado respaldado; no vuelve a respaldar."""
@@ -136,8 +132,9 @@ class MapeadorUsuario(Mapeador[Usuario], RepositorioUsuario):
             traducir_unico(lambda: escribir(datos))
 
     # --- consultas ------------------------------------------------------------------------------
-    def _cargador(self) -> Cargador:
-        return Cargador(self._gestor)
+    @staticmethod
+    def _cargador() -> Cargador:
+        return Cargador()
 
     def _uno(self, id: int) -> Usuario:
         return self._cargador().usuarios([id])[0]
@@ -159,7 +156,9 @@ class MapeadorUsuario(Mapeador[Usuario], RepositorioUsuario):
         )
 
     # --- dominio -> datos (JSON-seguros) --------------------------------------------------------
-    def _a_datos(self, u: Usuario, operacion: str, con_ids: bool) -> dict[str, Any]:
+    def _a_datos(self, u: Usuario, operacion: str) -> dict[str, Any]:
+        con_ids = operacion != "insertar"
+
         def i(objeto) -> int | None:
             return objeto.id if con_ids and objeto is not None else None
 
@@ -211,22 +210,26 @@ class MapeadorUsuario(Mapeador[Usuario], RepositorioUsuario):
         elif isinstance(u, Empleado):
             datos.update(documento=u.documento, id_rol=u.rol.id)
         elif isinstance(u, Distribuidor):
-            datos.update(documento=u.documento, codigo=u.codigo)
+            datos.update(
+                documento=u.documento,
+                codigo=u.codigo,
+                categoria=categoria_a_columna(u.categoria),
+                intentos_liquidacion=u.intentos_liquidacion,
+                fecha_proxima_liquidacion=iso(u.fecha_proxima_liquidacion),
+            )
         return datos
 
     @staticmethod
     def _suscripcion_a_datos(s) -> dict[str, Any]:
         return {
-            "sitio": {
-                "subdominio": s.sitio.subdominio,
-                "dominio_propio": s.sitio.dominio_propio,
-                "plataforma": s.sitio.plataforma.value,
-            },
+            "sitio": {"subdominio": s.sitio.subdominio, "plataforma": s.sitio.plataforma.value},
             "id_paquete": s.paquete.id,
             "id_plan": s.plan.id,
             "fecha_inicio": iso(s.fecha_inicio),
             "fecha_corte": iso(s.fecha_corte),
-            "activa": s.activa,
+            "estado": s.estado.value,
+            "intentos_fallidos": s.intentos_fallidos,
+            "fecha_proximo_intento": iso(s.fecha_proximo_intento),
         }
 
     @staticmethod
@@ -276,7 +279,14 @@ class MapeadorUsuario(Mapeador[Usuario], RepositorioUsuario):
         elif d["tipo"] == "EMPLEADO":
             EmpleadoOrm(usuario_id=fila.id, documento=d["documento"], rol_id=d["id_rol"]).save(force_insert=True)
         else:
-            DistribuidorOrm(usuario_id=fila.id, documento=d["documento"], codigo=d["codigo"]).save(force_insert=True)
+            DistribuidorOrm(
+                usuario_id=fila.id,
+                documento=d["documento"],
+                codigo=d["codigo"],
+                categoria=d["categoria"],
+                intentos_liquidacion=d["intentos_liquidacion"],
+                fecha_proxima_liquidacion=a_fecha(d["fecha_proxima_liquidacion"]),
+            ).save(force_insert=True)
         if d["cuenta"] is not None:
             self._insertar_cuenta(fila.id, d["cuenta"])
         for suscripcion in d.get("suscripciones", []):  # solo al restaurar un respaldo
@@ -285,9 +295,7 @@ class MapeadorUsuario(Mapeador[Usuario], RepositorioUsuario):
     @staticmethod
     def _insertar_suscripcion(id_titular: int, d: dict[str, Any]) -> None:
         sitio = d["sitio"]
-        fila_sitio = SitioWebOrm(
-            subdominio=sitio["subdominio"], dominio_propio=sitio["dominio_propio"], plataforma=sitio["plataforma"]
-        )
+        fila_sitio = SitioWebOrm(subdominio=sitio["subdominio"], plataforma=sitio["plataforma"])
         fila_sitio.save(force_insert=True)
         SuscripcionOrm(
             titular_id=id_titular,
@@ -296,7 +304,9 @@ class MapeadorUsuario(Mapeador[Usuario], RepositorioUsuario):
             plan_id=d["id_plan"],
             fecha_inicio=a_fecha(d["fecha_inicio"]),
             fecha_corte=a_fecha(d["fecha_corte"]),
-            activa=d["activa"],
+            estado=d["estado"],
+            intentos_fallidos=d["intentos_fallidos"],
+            fecha_proximo_intento=a_fecha(d["fecha_proximo_intento"]),
         ).save(force_insert=True)
 
     def _escribir_actualizar(self, d: dict[str, Any]) -> None:
@@ -315,7 +325,13 @@ class MapeadorUsuario(Mapeador[Usuario], RepositorioUsuario):
         if d["tipo"] == "EMPLEADO":
             EmpleadoOrm.objects.filter(usuario_id=id).update(documento=d["documento"], rol_id=d["id_rol"])
         elif d["tipo"] == "DISTRIBUIDOR":
-            DistribuidorOrm.objects.filter(usuario_id=id).update(documento=d["documento"], codigo=d["codigo"])
+            DistribuidorOrm.objects.filter(usuario_id=id).update(
+                documento=d["documento"],
+                codigo=d["codigo"],
+                categoria=d["categoria"],
+                intentos_liquidacion=d["intentos_liquidacion"],
+                fecha_proxima_liquidacion=a_fecha(d["fecha_proxima_liquidacion"]),
+            )
         else:
             self._actualizar_cliente(id, d)
         cuenta = d["cuenta"]
@@ -350,7 +366,7 @@ class MapeadorUsuario(Mapeador[Usuario], RepositorioUsuario):
             medio_obsoleto = actual.medio_pago_id
             self._insertar_tarjeta(medio)
         else:
-            algoritmo, cifrado = cifrar_numero(self._gestor, medio["numero"])
+            algoritmo, cifrado = cifrar_numero(medio["numero"])
             TarjetaCreditoOrm.objects.filter(medio_id=medio["id"]).update(
                 numero_cifrado=cifrado,
                 algoritmo_cifrado=algoritmo,
@@ -380,7 +396,7 @@ class MapeadorUsuario(Mapeador[Usuario], RepositorioUsuario):
     def _insertar_tarjeta(self, m: dict[str, Any]) -> None:
         medio = MedioPagoOrm(tipo="TARJETA")
         medio.save(force_insert=True)
-        algoritmo, cifrado = cifrar_numero(self._gestor, m["numero"])
+        algoritmo, cifrado = cifrar_numero(m["numero"])
         TarjetaCreditoOrm(
             medio_id=medio.id,
             numero_cifrado=cifrado,

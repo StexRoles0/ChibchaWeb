@@ -3,12 +3,12 @@ import { crearEmpleadoApi, GESTION, ingresarComo, menu } from './apoyo/acciones'
 import { unico } from './apoyo/entorno';
 
 test.describe('CU-EMP-01 Gestionar empleado', () => {
-  test('FP: M-12 lista los empleados con búsqueda sin distinguir mayúsculas por nombre, correo o documento', async ({ page }) => {
+  test('FP: M-12 lista los empleados (consultarListado) con búsqueda local sin distinguir mayúsculas por nombre o documento', async ({ page }) => {
     const u = unico();
     await ingresarComo(page, GESTION, /\/gestion$/);
     await crearEmpleadoApi(page, `buscable${u}@chibchaweb.co`, `DOC-${u}`, `Marisol Buscable ${u}`);
 
-    const lista = page.waitForResponse((r) => r.url().includes('/api/v1/empleados') && r.request().method() === 'GET');
+    const lista = page.waitForResponse((r) => r.url().endsWith('/api/v1/consultas/EMPLEADO') && r.request().method() === 'GET');
     await menu(page).getByRole('link', { name: 'Empleados' }).click();
     expect((await lista).status()).toBe(200);
     await expect(page).toHaveURL(/\/gestion\/empleados$/);
@@ -23,8 +23,6 @@ test.describe('CU-EMP-01 Gestionar empleado', () => {
     await expect(tabla.getByRole('row', { name: new RegExp(`Marisol Buscable ${u}`) })).toBeVisible();
     await expect(page.getByText('Mostrando 1 registro')).toBeVisible();
 
-    await buscar.fill(`BUSCABLE${u}@CHIBCHAWEB.CO`); // por correo
-    await expect(tabla.getByRole('row', { name: new RegExp(`Marisol Buscable ${u}`) })).toBeVisible();
     await buscar.fill(`doc-${u}`); // por documento
     await expect(tabla.getByRole('row', { name: new RegExp(`Marisol Buscable ${u}`) })).toBeVisible();
     await expect(tabla.getByRole('row')).toHaveCount(2);

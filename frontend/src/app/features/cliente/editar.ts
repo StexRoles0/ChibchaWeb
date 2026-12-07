@@ -9,37 +9,34 @@ import {
 import { toSignal } from '@angular/core/rxjs-interop';
 import { ReactiveFormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { CategoriaPerfil } from '../../core/api/clientes.api';
+import { CambiosPerfil } from '../../core/api/dto';
 import { ErrorApi } from '../../core/errores';
-import { aPaquete, aPlan, Paquete, Plan } from '../../shared/catalogo';
-import { campoDelError, ErroresCampo } from '../../shared/errores-formulario';
+import { ERROR_GENERAL, erroresPorCampo } from '../../core/resultados';
+import { ErroresCampo } from '../../shared/errores-formulario';
 import { CamposPago } from '../../shared/formularios/campos-pago';
 import { CamposPersonales } from '../../shared/formularios/campos-personales';
 import { crearFormPago, leerPago } from '../../shared/formularios/pago';
 import { crearFormPersonal, leerPersonal } from '../../shared/formularios/personal';
 import { SelectorPaquetePlan } from '../../shared/selector-paquete-plan';
-import { AccesoApi } from '../../core/api/acceso.api';
-import { firstValueFrom } from 'rxjs';
 import { PerfilStore } from './perfil.store';
 
+/** Pestañas de M-07: cada una edita una sola parte de `CambiosPerfil` (RN-14). */
+export type PestanaPerfil = 'PERSONAL' | 'PAQUETE_PLAN' | 'PAGO';
+
 interface Pestana {
-  categoria: CategoriaPerfil;
+  clave: PestanaPerfil;
   etiqueta: string;
 }
 
 export const PESTANAS: Pestana[] = [
-  { categoria: 'PERSONAL', etiqueta: 'Información personal y sitio' },
-  { categoria: 'PAQUETE_PLAN', etiqueta: 'Paquete y plan' },
-  { categoria: 'PAGO', etiqueta: 'Dirección y tarjeta' },
+  { clave: 'PERSONAL', etiqueta: 'Información personal y sitio' },
+  { clave: 'PAQUETE_PLAN', etiqueta: 'Paquete y plan' },
+  { clave: 'PAGO', etiqueta: 'Dirección y tarjeta' },
 ];
 
-/** El detalle trae el subdominio completo; el formulario edita solo el nombre corto. */
-export const nombreCortoDeSitio = (sitio: string): string =>
-  sitio.replace(/\.chibchaweb\.[a-z]+$/i, '');
-
 /**
- * M-07 · Modificar perfil (CU-CLI-03). Tres pestañas (`?pestana=`), una por `CategoriaPerfil`;
- * *Guardar* manda solo el bloque de la pestaña activa con `PATCH /clientes/me?categoria=`.
+ * M-07 · Modificar perfil (CU-CLI-03). Tres pestañas (`?pestana=`); *Guardar* valida la parte
+ * activa (`validacion-perfil` o `validacion-pago`) y manda `CambiosPerfil` solo con esa parte.
  */
 @Component({
   selector: 'app-editar-perfil',
@@ -50,7 +47,6 @@ export const nombreCortoDeSitio = (sitio: string): string =>
 })
 export class EditarPerfil implements OnInit {
   protected readonly store = inject(PerfilStore);
-  private readonly accesoApi = inject(AccesoApi);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
 
@@ -58,9 +54,9 @@ export class EditarPerfil implements OnInit {
   private readonly params = toSignal(this.route.queryParamMap, {
     initialValue: this.route.snapshot.queryParamMap,
   });
-  protected readonly activa = computed<CategoriaPerfil>(() => {
+  protected readonly activa = computed<PestanaPerfil>(() => {
     const p = this.params().get('pestana');
-    return PESTANAS.find((t) => t.categoria === p)?.categoria ?? 'PERSONAL';
+    return PESTANAS.find((t) => t.clave === p)?.clave ?? 'PERSONAL';
   });
 
   protected readonly formPersonal = crearFormPersonal();
@@ -69,8 +65,8 @@ export class EditarPerfil implements OnInit {
   protected readonly erroresPago = new ErroresCampo([this.formPago]);
   protected readonly idPaquete = signal<number | null>(null);
   protected readonly idPlan = signal<number | null>(null);
-  protected readonly paquetes = signal<Paquete[]>([]);
-  protected readonly planes = signal<Plan[]>([]);
+  protected readonly paquetes = this.store.paquetes;
+  protected readonly planes = this.store.planes;
 
   protected readonly guardando = signal(false);
   protected readonly exito = signal<string | null>(null);
@@ -78,52 +74,49 @@ export class EditarPerfil implements OnInit {
   protected readonly listo = signal(false);
 
   async ngOnInit(): Promise<void> {
-    await Promise.all([this.store.cargar(), this.cargarCatalogo()]);
+    await this.store.cargar();
     const p = this.store.perfil();
     if (!p) return;
-    this.formPersonal.patchValue({
-      nombre: p.nombre,
-      telefono: p.telefono,
-      lineaResidencia: p.lineaResidencia,
-      ciudadResidencia: p.ciudadResidencia,
-      codigoPostalResidencia: p.codigoPostalResidencia,
-      sitio: nombreCortoDeSitio(p.sitio),
-      plataforma: p.plataforma,
-    });
-    this.idPaquete.set(p.idPaquete);
-    this.idPlan.set(p.idPlan);
-    this.formPago.patchValue({
-      lineaFacturacion: p.lineaFacturacion,
-      ciudadFacturacion: p.ciudadFacturacion,
-      codigoPostalFacturacion: p.codigoPostalFacturacion,
-      franquicia: p.franquicia || 'VISA',
-    });
+    const d = p.datosPersonales;
+    if (d) {
+      this.formPersonal.patchValue({
+        nombre: d.nombre,
+        telefono: d.telefono,
+        lineaResidencia: d.lineaResidencia,
+        ciudadResidencia: d.ciudadResidencia,
+        codigoPostalResidencia: d.codigoPostalResidencia,
+        sitio: d.sitio,
+        plataforma: d.plataforma,
+      });
+    }
+    this.idPaquete.set(p.idPaquete ?? null);
+    this.idPlan.set(p.idPlan ?? null);
+    const pago = p.datosPago;
+    if (pago) {
+      // El número llega enmascarado y el código de seguridad vacío: se vuelven a escribir.
+      this.formPago.patchValue({
+        lineaFacturacion: pago.lineaFacturacion,
+        ciudadFacturacion: pago.ciudadFacturacion,
+        codigoPostalFacturacion: pago.codigoPostalFacturacion,
+        franquicia: pago.franquicia || 'VISA',
+        vencimiento: pago.vencimiento
+          ? `${pago.vencimiento.slice(5, 7)}/${pago.vencimiento.slice(2, 4)}`
+          : '',
+      });
+    }
     this.listo.set(true);
   }
 
-  private async cargarCatalogo(): Promise<void> {
-    try {
-      const [paquetes, planes] = await Promise.all([
-        firstValueFrom(this.accesoApi.paquetes()),
-        firstValueFrom(this.accesoApi.planes()),
-      ]);
-      this.paquetes.set(paquetes.map(aPaquete));
-      this.planes.set(planes.map(aPlan));
-    } catch {
-      // sin catálogo no se puede cambiar de plan; las otras pestañas siguen funcionando
-    }
-  }
-
   protected correo(): string {
-    return this.store.perfil()?.correo ?? '';
+    return this.store.perfil()?.datosPersonales?.correo ?? '';
   }
 
-  protected cambiarPestana(categoria: CategoriaPerfil): void {
+  protected cambiarPestana(clave: PestanaPerfil): void {
     this.exito.set(null);
     this.errorGeneral.set(null);
     void this.router.navigate([], {
       relativeTo: this.route,
-      queryParams: { pestana: categoria },
+      queryParams: { pestana: clave },
       replaceUrl: true,
     });
   }
@@ -143,66 +136,79 @@ export class EditarPerfil implements OnInit {
               : -1;
     if (destino < 0) return;
     ev.preventDefault();
-    this.cambiarPestana(PESTANAS[destino].categoria);
-    document.getElementById(`pestana-${PESTANAS[destino].categoria}`)?.focus();
+    this.cambiarPestana(PESTANAS[destino].clave);
+    document.getElementById(`pestana-${PESTANAS[destino].clave}`)?.focus();
   }
 
   protected cancelar(): void {
     void this.router.navigateByUrl('/cliente/perfil');
   }
 
+  /** Valida la parte de la pestaña activa y la guarda con `PATCH /clientes/me`. */
   protected async guardar(): Promise<void> {
     this.exito.set(null);
     this.errorGeneral.set(null);
-    const categoria = this.activa();
-    const cuerpo = this.armarCuerpo(categoria);
-    if (!cuerpo) return;
-
+    const pestana = this.activa();
     this.guardando.set(true);
-    const error = await this.store.modificar(categoria, cuerpo);
-    this.guardando.set(false);
-    if (error) {
-      this.mostrarError(categoria, error);
-      return;
+    try {
+      const cambios = await this.prepararCambios(pestana);
+      if (!cambios) return;
+      const r = await this.store.guardarCambios(cambios);
+      if (!r.exito) {
+        this.errorGeneral.set(r.mensaje);
+        return;
+      }
+      if (pestana === 'PAGO' && !r.enContingencia) {
+        this.formPago.patchValue({ numeroTarjeta: '', codigoSeguridad: '' });
+        this.formPago.controls.numeroTarjeta.markAsUntouched();
+        this.formPago.controls.codigoSeguridad.markAsUntouched();
+      }
+      this.exito.set(r.mensaje);
+    } catch (e) {
+      this.errorGeneral.set((e as ErrorApi).mensaje);
+    } finally {
+      this.guardando.set(false);
     }
-    if (categoria === 'PAGO') {
-      this.formPago.patchValue({ numeroTarjeta: '', vencimiento: '', codigoSeguridad: '' });
-      this.formPago.controls.numeroTarjeta.markAsUntouched();
-      this.formPago.controls.vencimiento.markAsUntouched();
-      this.formPago.controls.codigoSeguridad.markAsUntouched();
-    }
-    this.exito.set(
-      categoria === 'PAQUETE_PLAN'
-        ? 'Listo: el nuevo paquete y plan se aplican desde tu próximo corte.'
-        : 'Cambios guardados.',
-    );
   }
 
-  /** Solo el bloque de la pestaña activa; `null` si el formulario no es válido. */
-  private armarCuerpo(categoria: CategoriaPerfil) {
-    if (categoria === 'PERSONAL') {
+  /**
+   * Arma `CambiosPerfil` con una sola parte. Los datos personales y los de pago pasan antes por
+   * su validación; si falla, los errores quedan bajo su campo y se devuelve `null`.
+   */
+  private async prepararCambios(pestana: PestanaPerfil): Promise<CambiosPerfil | null> {
+    if (pestana === 'PERSONAL') {
       this.formPersonal.markAllAsTouched();
-      return this.formPersonal.invalid ? null : leerPersonal(this.formPersonal, false);
+      if (this.formPersonal.invalid) return null;
+      const datos = leerPersonal(this.formPersonal, this.correo());
+      const v = await this.store.validarDatosPerfil(datos);
+      if (!v.valido) {
+        this.mostrarErrores(this.erroresPersonal, erroresPorCampo(v.errores));
+        return null;
+      }
+      return { datosPersonales: datos };
     }
-    if (categoria === 'PAGO') {
+    if (pestana === 'PAGO') {
       this.formPago.markAllAsTouched();
-      return this.formPago.invalid ? null : leerPago(this.formPago);
+      if (this.formPago.invalid) return null;
+      const datos = leerPago(this.formPago);
+      const v = await this.store.validarDatosPago(datos);
+      if (!v.valido) {
+        this.mostrarErrores(this.erroresPago, erroresPorCampo(v.errores));
+        return null;
+      }
+      return { datosPago: datos };
     }
     const idPaquete = this.idPaquete();
     const idPlan = this.idPlan();
-    const idSuscripcion = this.store.perfil()?.idSuscripcion;
-    if (idPaquete === null || idPlan === null || !idSuscripcion) {
+    if (idPaquete === null || idPlan === null) {
       this.errorGeneral.set('Elige un paquete y un plan de pago.');
       return null;
     }
-    return { idSuscripcion, idPaquete, idPlan };
+    return { idPaquete, idPlan };
   }
 
-  private mostrarError(categoria: CategoriaPerfil, error: ErrorApi): void {
-    const campo = campoDelError(error);
-    const errores = categoria === 'PAGO' ? this.erroresPago : this.erroresPersonal;
-    if (campo && categoria !== 'PAQUETE_PLAN') errores.fijar(campo, error.mensaje);
-    // Contingencia: el banner global ya lo explica.
-    if (error.codigo !== 'CONTINGENCIA') this.errorGeneral.set(error.mensaje);
+  private mostrarErrores(destino: ErroresCampo, errores: Record<string, string>): void {
+    destino.fijarTodos(errores);
+    this.errorGeneral.set(errores[ERROR_GENERAL] ?? null);
   }
 }

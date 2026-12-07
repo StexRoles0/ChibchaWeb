@@ -38,6 +38,16 @@ export const operacion = (nombre: string): CanActivateFn => {
   };
 };
 
+/** Exige el rol del empleado (p. ej. 'Administrador'). */
+export const rol = (nombre: string): CanActivateFn => {
+  return () => {
+    const sesion = inject(SesionStore);
+    const router = inject(Router);
+    if (sesion.autenticada() && sesion.rol() === nombre) return true;
+    return router.parseUrl(sesion.autenticada() ? '/no-autorizado' : sesion.rutaInicio());
+  };
+};
+
 /** Para la ruta raíz: redirige al inicio del rol. */
 export const irAInicio: CanActivateFn = () => {
   const sesion = inject(SesionStore);

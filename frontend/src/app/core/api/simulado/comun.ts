@@ -1,19 +1,25 @@
+import { ResultadoConsulta, ResultadoOperacion, ResultadoValidacion } from '../dto';
 import { sesionActual } from './estado';
 import { ErrorSim } from './tipos';
 
-/** Utilidades compartidas por los manejadores simulados del último lote. */
+/** Utilidades compartidas por los manejadores simulados. */
 
 export const noEncontrado = (que: string): ErrorSim =>
   new ErrorSim(404, { codigo: 'NO_ENCONTRADO', mensaje: `${que} no existe.` });
 
-export const estadoInvalido = (mensaje: string): ErrorSim =>
-  new ErrorSim(409, { codigo: 'ESTADO_INVALIDO', mensaje });
+/** `ResultadoConsulta` con exito=false: lectura de consulta con la BD caída (D-24, no es 503). */
+export const lecturaFallida = (mensaje = 'La consulta no pudo realizarse.'): ResultadoConsulta => ({
+  exito: false,
+  mensaje,
+  registros: [],
+  detalleRegistro: [],
+});
 
-export const contingenciaActiva = (): ErrorSim =>
+/** 503: lectura (que no es ResultadoConsulta) con la base de datos caída. */
+export const servicioNoDisponible = (): ErrorSim =>
   new ErrorSim(503, {
-    codigo: 'CONTINGENCIA',
-    mensaje:
-      'El sistema está en modo contingencia; tu operación quedó respaldada y se aplicará al restablecerse el servicio.',
+    codigo: 'SERVICIO_NO_DISPONIBLE',
+    mensaje: 'Servicio no disponible, intenta más tarde.',
   });
 
 /** 401 sin sesión, 403 si falta la operación. Devuelve la sesión. */
@@ -60,3 +66,44 @@ export function fechaLocalDe(iso: string): string {
 export function fechaHoraLocal(d = new Date()): string {
   return `${fechaLocalDe(d.toISOString())} ${dosDigitos(d.getHours())}:${dosDigitos(d.getMinutes())}`;
 }
+
+// ---- Constructores de DTO ----
+
+export const validacionDe = (errores: string[]): ResultadoValidacion => ({
+  valido: errores.length === 0,
+  errores,
+});
+
+export const operacionOk = (mensaje: string, idGenerado?: number): ResultadoOperacion => ({
+  exito: true,
+  mensaje,
+  ...(idGenerado !== undefined ? { idGenerado } : {}),
+  enContingencia: false,
+});
+
+/** Una regla de negocio incumplida: 200 con `exito=false` (no es un error HTTP). */
+export const operacionFallida = (mensaje: string): ResultadoOperacion => ({
+  exito: false,
+  mensaje,
+  enContingencia: false,
+});
+
+export const TEXTO_CONTINGENCIA = 'Solicitud recibida; se confirmará en breve.';
+
+export const operacionEnContingencia = (): ResultadoOperacion => ({
+  exito: true,
+  mensaje: TEXTO_CONTINGENCIA,
+  enContingencia: true,
+});
+
+export const consultaDe = (
+  registros: string[],
+  detalleRegistro: string[] = [],
+): ResultadoConsulta => ({
+  exito: true,
+  registros,
+  detalleRegistro,
+});
+
+export const detalleLineas = (pares: [string, string | number | boolean][]): string[] =>
+  pares.map(([k, v]) => `${k}: ${v}`);

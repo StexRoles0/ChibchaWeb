@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-
 from django.db.models import Q
 
 from chibchaweb.dominio.errores import NoEncontradoError, ValidacionError
@@ -15,22 +13,31 @@ from chibchaweb.dominio.migracion import (
     ProcesoMigracion,
 )
 from chibchaweb.dominio.repositorios import RepositorioMigracion
+from chibchaweb.dominio.respaldo import GestorContingencia
 from chibchaweb.persistencia.mapeadores._cargador import Cargador
-from chibchaweb.persistencia.mapeadores.base import Mapeador, actualizado, traducir_fallas_de_lectura
+from chibchaweb.persistencia.mapeadores.base import Mapeador, traducir_fallas_de_lectura
 from chibchaweb.persistencia.modelos_orm import EntradaLogOrm, ProcesoMigracionOrm
 
 
 @traducir_fallas_de_lectura
 class MapeadorMigracion(Mapeador[ProcesoMigracion], RepositorioMigracion):
-    """Recibe del contenedor los creadores de registros legados que exige ``ProcesoMigracion``."""
+    """Recibe del contenedor el creador de registros legados que exige ``ProcesoMigracion``.
 
-    def __init__(self, creadores: Sequence[CreadorRegistroLegado]):
-        super().__init__("proceso_migracion")
-        self._creadores = creadores
+    No respalda en contingencia: la migración es una operación reversible y si la BD falla se revierte con la
+    ``UnidadDeTrabajo`` (RT04).
+    """
 
-    @property
-    def creadores(self) -> Sequence[CreadorRegistroLegado]:
-        return self._creadores
+    _RAIZ = "ProcesoMigracion"
+
+    def __init__(self, gestor: GestorContingencia, creador: CreadorRegistroLegado):
+        super().__init__("proceso_migracion", gestor)
+        self._creador = creador
+
+    def _a_contenido(self, operacion: str, objeto: ProcesoMigracion) -> str:
+        raise NotImplementedError("La migración no se respalda: se revierte")
+
+    def _respaldar(self, operacion: str, objeto: ProcesoMigracion) -> bool:
+        return False
 
     # --- Mapeador<ProcesoMigracion> -------------------------------------------------------------
     def insertar(self, objeto: ProcesoMigracion) -> int:
@@ -46,16 +53,15 @@ class MapeadorMigracion(Mapeador[ProcesoMigracion], RepositorioMigracion):
         self._insertar_entradas(objeto)
         return fila.id
 
-    def actualizar(self, objeto: ProcesoMigracion) -> None:
+    def actualizar(self, objeto: ProcesoMigracion) -> bool:
         self._exigir_ejecutor(objeto)
-        actualizado(
-            ProcesoMigracionOrm.objects.filter(id=objeto.id).update(
-                fecha_inicio=objeto.fecha_inicio, fecha_fin=objeto.fecha_fin, estado=objeto.estado.value
-            ),
-            "el proceso de migración",
-            objeto.id,
+        filas = ProcesoMigracionOrm.objects.filter(id=objeto.id).update(
+            fecha_inicio=objeto.fecha_inicio, fecha_fin=objeto.fecha_fin, estado=objeto.estado.value
         )
+        if not filas:
+            return False
         self._insertar_entradas(objeto)
+        return True
 
     def buscar_por_id(self, id: int) -> ProcesoMigracion:
         encontrados = self._cargar(ProcesoMigracionOrm.objects.filter(id=id))
@@ -111,7 +117,7 @@ class MapeadorMigracion(Mapeador[ProcesoMigracion], RepositorioMigracion):
         return [
             ProcesoMigracion(
                 ejecutores[f.ejecutor_id],
-                list(self._creadores),
+                self._creador,
                 id=f.id,
                 fecha_inicio=f.fecha_inicio,
                 fecha_fin=f.fecha_fin,

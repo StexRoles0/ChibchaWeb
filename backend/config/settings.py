@@ -27,7 +27,7 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "rest_framework",
     "chibchaweb",
-    "chibchaweb.tareas",  # management commands cargar_pagos, calcular_comisiones y generar_cheques (D-09)
+    "chibchaweb.tareas",  # management commands cargar_pagos y liquidar_comisiones (D-10)
 ]
 
 MIDDLEWARE = [
@@ -118,6 +118,11 @@ URL_VALIDADOR_TARJETA = env("URL_VALIDADOR_TARJETA", default="")
 URL_PROCESADOR_PAGOS = env("URL_PROCESADOR_PAGOS", default="")
 CODIGO_COMERCIO = env("CODIGO_COMERCIO", default="CHIBCHAWEB")
 URL_REGISTRADOR_DOMINIOS = env("URL_REGISTRADOR_DOMINIOS", default="")
+# Correo (Notificador, P-06): servidor SMTP del AdaptadorCorreo y destinatario de los avisos de liquidación atascada.
+SMTP_HOST = env("SMTP_HOST", default="localhost")
+SMTP_PUERTO = env.int("SMTP_PUERTO", default=25)
+SMTP_REMITENTE = env("SMTP_REMITENTE", default="no-responder@chibchaweb.co")
+CORREO_ADMINISTRADOR = env("CORREO_ADMINISTRADOR", default="admin@chibchaweb.co")
 ORIGEN_DATOS_LEGADO = env("ORIGEN_DATOS_LEGADO", default=str(BASE_DIR / "datos_legados"))
 
 if not SIMULAR_EXTERNOS and not (OIDC_CLIENT_SECRET and OIDC_REDIRECT_URI):

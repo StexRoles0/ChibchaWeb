@@ -3,7 +3,7 @@ import { FormControl } from '@angular/forms';
 import { Campo } from '../campo';
 import { FormPersonal, PLATAFORMAS } from './personal';
 
-/** Campos de M-02 y de la pestaña PERSONAL de M-07. */
+/** Campos de M-02 y de la pestaña de datos personales de M-07 (nombre y correo no se editan). */
 @Component({
   selector: 'app-campos-personales',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -15,6 +15,7 @@ import { FormPersonal, PLATAFORMAS } from './personal';
         etiqueta="Nombre completo"
         [control]="form().controls.nombre"
         autocompletar="name"
+        [soloLectura]="true"
         [errorServidor]="errores()['nombre']"
       />
       <app-campo
@@ -57,12 +58,12 @@ import { FormPersonal, PLATAFORMAS } from './personal';
       />
       <app-campo
         nombre="sitio"
-        [etiqueta]="conDistribuidor() ? 'Sitio web a hospedar' : 'Sitio web'"
+        etiqueta="Sitio web"
         [control]="form().controls.sitio"
         [ayuda]="
           'Tu subdominio será ' +
           (form().controls.sitio.value.trim().toLowerCase() || 'minegocio') +
-          '.chibchaweb.com'
+          '.chibchaweb.co'
         "
         [errorServidor]="errores()['sitio']"
       />
@@ -74,16 +75,6 @@ import { FormPersonal, PLATAFORMAS } from './personal';
         [control]="form().controls.plataforma"
         [errorServidor]="errores()['plataforma']"
       />
-      @if (conDistribuidor()) {
-        <app-campo
-          nombre="codigoDistribuidor"
-          etiqueta="Código de distribuidor (opcional)"
-          [control]="form().controls.codigoDistribuidor"
-          placeholder="Si alguien te refirió, ingresa su código"
-          ayuda="Si el código no corresponde a un distribuidor activo, te lo indicaremos para que lo corrijas."
-          [errorServidor]="errores()['codigoDistribuidor']"
-        />
-      }
     </div>
   `,
   styles: `
@@ -102,7 +93,6 @@ import { FormPersonal, PLATAFORMAS } from './personal';
 export class CamposPersonales {
   readonly form = input.required<FormPersonal>();
   readonly correo = input.required<string>();
-  readonly conDistribuidor = input(false);
   readonly errores = input<Record<string, string>>({});
 
   protected readonly plataformas = PLATAFORMAS;

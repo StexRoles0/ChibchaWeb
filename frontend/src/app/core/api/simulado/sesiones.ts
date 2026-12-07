@@ -1,49 +1,63 @@
-import { ResultadoAccesoDTO } from '../dto';
+import { ResultadoConsultaUsuario } from '../dto';
 
 export type UsuarioSimulado = 'cliente' | 'gestion' | 'soporte' | 'admin' | 'pendiente' | 'anonimo';
 
-export const USUARIOS_SIMULADOS: Record<UsuarioSimulado, ResultadoAccesoDTO | null> = {
+export const USUARIOS_SIMULADOS: Record<UsuarioSimulado, ResultadoConsultaUsuario | null> = {
   cliente: {
     registrado: true,
     idUsuario: 1,
-    nombre: 'Steven Navarro',
-    correo: 'steven@correo.co',
     tipoUsuario: 'CLIENTE',
     operaciones: [],
+    datosAutenticados: {
+      identificadorExterno: 'sub-steven',
+      nombre: 'Steven Navarro',
+      correo: 'steven@correo.co',
+    },
   },
   gestion: {
     registrado: true,
     idUsuario: 2,
-    nombre: 'Luis Pérez',
-    correo: 'gestion@chibchaweb.co',
     tipoUsuario: 'EMPLEADO',
     rol: 'Gestión',
     operaciones: ['GESTIONAR_EMPLEADOS', 'GESTIONAR_DISTRIBUIDORES', 'CONSULTAR_REGISTROS'],
+    datosAutenticados: {
+      identificadorExterno: 'sub-gestion',
+      nombre: 'Luis Pérez',
+      correo: 'gestion@chibchaweb.co',
+    },
   },
   soporte: {
     registrado: true,
     idUsuario: 3,
-    nombre: 'Ana Ruiz',
-    correo: 'soporte@chibchaweb.co',
     tipoUsuario: 'EMPLEADO',
     rol: 'Soporte',
     operaciones: ['ATENDER_TICKETS'],
+    datosAutenticados: {
+      identificadorExterno: 'sub-soporte',
+      nombre: 'Ana Ruiz',
+      correo: 'soporte@chibchaweb.co',
+    },
   },
   admin: {
     registrado: true,
     idUsuario: 4,
-    nombre: 'Marta Rojas',
-    correo: 'admin@chibchaweb.co',
     tipoUsuario: 'EMPLEADO',
     rol: 'Administrador',
-    operaciones: ['MIGRAR_DATOS', 'GESTIONAR_CONTINGENCIA'],
+    operaciones: ['MIGRAR_DATOS', 'GESTIONAR_CONTINGENCIA', 'CONSULTAR_REGISTROS'],
+    datosAutenticados: {
+      identificadorExterno: 'sub-admin',
+      nombre: 'Marta Rojas',
+      correo: 'admin@chibchaweb.co',
+    },
   },
   pendiente: {
     registrado: false,
-    nombre: 'Laura Gómez',
-    correo: 'laura@correo.co',
-    tipoUsuario: '',
     operaciones: [],
+    datosAutenticados: {
+      identificadorExterno: 'sub-laura',
+      nombre: 'Laura Gómez',
+      correo: 'laura@correo.co',
+    },
   },
   anonimo: null,
 };

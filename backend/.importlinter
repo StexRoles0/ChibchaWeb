@@ -90,18 +90,3 @@ type = independence
 modules =
     chibchaweb.persistencia
     chibchaweb.adaptadores
-
-[importlinter:contract:transaccion-neutra]
-name = La cuenta de escrituras por transacción no conoce ninguna capa (D-33)
-type = forbidden
-source_modules =
-    chibchaweb.transaccion
-forbidden_modules =
-    chibchaweb.dominio
-    chibchaweb.servicio
-    chibchaweb.persistencia
-    chibchaweb.adaptadores
-    chibchaweb.web
-    chibchaweb.tareas
-    config
-    rest_framework

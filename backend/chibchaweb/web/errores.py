@@ -25,6 +25,10 @@ from chibchaweb.servicio.errores import (
 logger = logging.getLogger(__name__)
 
 
+class AccesoBloqueado(exceptions.PermissionDenied):
+    """Tres intentos fallidos de acceso en la misma sesión (RN-04): 403 ``ACCESO_BLOQUEADO``."""
+
+
 def _cuerpo(codigo: str, mensaje: str, campo: str | None = None) -> dict[str, str]:
     cuerpo = {"codigo": codigo, "mensaje": mensaje}
     if campo:
@@ -81,6 +85,8 @@ def manejador(exc: Exception, contexto) -> Response | None:
         return Response(cuerpo, status=estado)
     if isinstance(exc, exceptions.NotAuthenticated | exceptions.AuthenticationFailed):
         return Response(_cuerpo("NO_AUTENTICADO", "Debe iniciar sesión"), status=401)
+    if isinstance(exc, AccesoBloqueado):
+        return Response(_cuerpo("ACCESO_BLOQUEADO", str(exc.detail)), status=403)
     if isinstance(exc, exceptions.PermissionDenied):
         return Response(_cuerpo("SIN_PERMISO", str(exc.detail)), status=403)
     if isinstance(exc, Http404 | exceptions.NotFound):

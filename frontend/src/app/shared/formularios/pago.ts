@@ -5,10 +5,10 @@ import {
   ValidationErrors,
   Validators,
 } from '@angular/forms';
-import { DatosClienteDTO } from '../../core/api/dto';
+import { DatosPago } from '../../core/api/dto';
 import { codigoPostal, noVacio } from './validadores';
 
-export type Franquicia = DatosClienteDTO['franquicia'];
+export type Franquicia = DatosPago['franquicia'];
 
 /** Mismos patrones que `franquicia.patron_numero` del seed. */
 export const PATRONES: Record<Franquicia, RegExp> = {
@@ -132,18 +132,9 @@ export function crearFormPago() {
 
 export type FormPago = ReturnType<typeof crearFormPago>;
 
-export type BloquePago = Pick<
-  DatosClienteDTO,
-  | 'lineaFacturacion'
-  | 'ciudadFacturacion'
-  | 'codigoPostalFacturacion'
-  | 'numeroTarjeta'
-  | 'vencimiento'
-  | 'codigoSeguridad'
-  | 'franquicia'
->;
+export type BloquePago = DatosPago;
 
-/** Bloque PAGO listo para el contrato (número sin espacios, vencimiento AAAA-MM-01). */
+/** `DatosPago` listo para el contrato (número sin espacios, vencimiento AAAA-MM-01). */
 export function leerPago(form: FormPago): BloquePago {
   const v = form.getRawValue();
   return {

@@ -2,14 +2,14 @@ import { computed, inject, Injectable, signal } from '@angular/core';
 import { Router } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import { AccesoApi } from '../api/acceso.api';
-import { ResultadoAccesoDTO } from '../api/dto';
+import { ResultadoConsultaUsuario } from '../api/dto';
 
 @Injectable({ providedIn: 'root' })
 export class SesionStore {
   private readonly api = inject(AccesoApi);
   private readonly router = inject(Router);
 
-  private readonly _sesion = signal<ResultadoAccesoDTO | null>(null);
+  private readonly _sesion = signal<ResultadoConsultaUsuario | null>(null);
   private readonly _cargada = signal(false);
 
   readonly sesion = this._sesion.asReadonly();
@@ -25,7 +25,8 @@ export class SesionStore {
     () => this.autenticada() && this._sesion()?.tipoUsuario === 'CLIENTE',
   );
   readonly operaciones = computed(() => this._sesion()?.operaciones ?? []);
-  readonly nombre = computed(() => this._sesion()?.nombre ?? '');
+  readonly nombre = computed(() => this._sesion()?.datosAutenticados?.nombre ?? '');
+  readonly correo = computed(() => this._sesion()?.datosAutenticados?.correo ?? '');
   readonly rol = computed(() => this._sesion()?.rol);
   /** Ruta a la que se va después del login (docs/ui.md §Navegación). */
   readonly rutaInicio = computed(() => {
@@ -49,7 +50,7 @@ export class SesionStore {
     return this.operaciones().includes(operacion);
   }
 
-  establecer(sesion: ResultadoAccesoDTO | null): void {
+  establecer(sesion: ResultadoConsultaUsuario | null): void {
     this._sesion.set(sesion);
     this._cargada.set(true);
   }

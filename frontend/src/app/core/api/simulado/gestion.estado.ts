@@ -1,4 +1,3 @@
-import { ResumenDTO } from '../dto';
 import { guardar, leer } from './almacen';
 import { clientes, CODIGO_DISTRIBUIDOR_SIM, DISTRIBUIDOR_SIM } from './estado';
 
@@ -9,7 +8,7 @@ export interface EmpleadoSim {
   documento: string;
   correo: string;
   telefono: string;
-  idRol: number;
+  idCargo: number;
   activo: boolean;
   fechaRegistro: string;
 }
@@ -26,11 +25,11 @@ export interface DistribuidorSim {
   activo: boolean;
 }
 
-/** `GET /catalogo/roles`: Roles de empleado (reglas-negocio.md). */
-export const ROLES_SIM: ResumenDTO[] = [
-  { id: 1, titulo: 'Gestión', subtitulo: '', estado: 'ACTIVO' },
-  { id: 2, titulo: 'Soporte', subtitulo: '', estado: 'ACTIVO' },
-  { id: 3, titulo: 'Administrador', subtitulo: '', estado: 'ACTIVO' },
+/** `GET /catalogo/roles`: cargos de empleado (reglas-negocio.md). */
+export const ROLES_SIM: { id: number; nombre: string }[] = [
+  { id: 1, nombre: 'Gestión' },
+  { id: 2, nombre: 'Soporte' },
+  { id: 3, nombre: 'Administrador' },
 ];
 
 /** Los tres empleados de `seed_dev.sql` más dos de demostración (uno dado de baja). */
@@ -41,7 +40,7 @@ const EMPLEADOS_INICIALES: EmpleadoSim[] = [
     documento: 'E-1001',
     correo: 'gestion@chibchaweb.co',
     telefono: '3001112233',
-    idRol: 1,
+    idCargo: 1,
     activo: true,
     fechaRegistro: '2026-01-12',
   },
@@ -51,7 +50,7 @@ const EMPLEADOS_INICIALES: EmpleadoSim[] = [
     documento: 'E-1002',
     correo: 'soporte@chibchaweb.co',
     telefono: '3002223344',
-    idRol: 2,
+    idCargo: 2,
     activo: true,
     fechaRegistro: '2026-01-12',
   },
@@ -61,7 +60,7 @@ const EMPLEADOS_INICIALES: EmpleadoSim[] = [
     documento: 'E-1003',
     correo: 'admin@chibchaweb.co',
     telefono: '3003334455',
-    idRol: 3,
+    idCargo: 3,
     activo: true,
     fechaRegistro: '2026-01-12',
   },
@@ -71,7 +70,7 @@ const EMPLEADOS_INICIALES: EmpleadoSim[] = [
     documento: '1000000007',
     correo: 'jorge.suarez@chibchaweb.com',
     telefono: '311 222 3344',
-    idRol: 2,
+    idCargo: 2,
     activo: true,
     fechaRegistro: '2026-03-02',
   },
@@ -81,7 +80,7 @@ const EMPLEADOS_INICIALES: EmpleadoSim[] = [
     documento: '1000000003',
     correo: 'sara.diaz@chibchaweb.com',
     telefono: '3105558899',
-    idRol: 2,
+    idCargo: 2,
     activo: false,
     fechaRegistro: '2026-02-20',
   },
@@ -131,8 +130,8 @@ const DISTRIBUIDORES_INICIALES: DistribuidorSim[] = [
   },
 ];
 
-export const empleados = (): EmpleadoSim[] => leer('empleados', EMPLEADOS_INICIALES);
-export const guardarEmpleados = (l: EmpleadoSim[]): void => guardar('empleados', l);
+export const empleados = (): EmpleadoSim[] => leer('empleados.v2', EMPLEADOS_INICIALES);
+export const guardarEmpleados = (l: EmpleadoSim[]): void => guardar('empleados.v2', l);
 
 export const distribuidores = (): DistribuidorSim[] =>
   leer('distribuidores', DISTRIBUIDORES_INICIALES);
@@ -169,4 +168,10 @@ export function generarCodigoDistribuidor(): string {
 export function hoyIso(): string {
   const h = new Date();
   return `${h.getFullYear()}-${String(h.getMonth() + 1).padStart(2, '0')}-${String(h.getDate()).padStart(2, '0')}`;
+}
+
+/** Primer día del mes siguiente (la liquidación es diaria con periodo mensual). */
+export function fechaProximaLiquidacion(hoy = new Date()): string {
+  const d = new Date(hoy.getFullYear(), hoy.getMonth() + 1, 1);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-01`;
 }

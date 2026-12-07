@@ -1,6 +1,6 @@
 """Migración (DC-MDO-01): registros legados (productos) y sus creadores (Factory Method).
 
-Formato de los datos de cada registro (P-12): una línea CSV sin el tipo.
+Formato de los datos de cada registro: una línea CSV sin el tipo.
 - CLIENTE: identificador, nombre, correo, "linea, ciudad, codigo postal", numero_tarjeta, telefono,
   vencimiento (AAAA-MM-DD), franquicia
 - HOSTING: identificador, identificador_cliente, subdominio, paquete, plan, plataforma
@@ -14,6 +14,7 @@ import re
 from abc import ABC, abstractmethod
 from datetime import date, datetime, time
 from decimal import Decimal, InvalidOperation
+from typing import TYPE_CHECKING
 
 from chibchaweb.dominio._comun import (
     PATRON_TELEFONO,
@@ -22,9 +23,12 @@ from chibchaweb.dominio._comun import (
     hoy,
 )
 from chibchaweb.dominio.cuentas import Cliente, Direccion, Franquicia, TarjetaCredito
-from chibchaweb.dominio.errores import ReglaNegocioError
+from chibchaweb.dominio.errores import NoEncontradoError, ReglaNegocioError, ValidacionError
 from chibchaweb.dominio.facturacion import EstadoPago, Pago
 from chibchaweb.dominio.hospedaje import PaqueteHosting, PlanPago, Plataforma, SitioWeb, Suscripcion
+
+if TYPE_CHECKING:
+    from chibchaweb.dominio.repositorios import RepositorioCatalogo
 
 _PATRON_SUBDOMINIO = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$")
 
@@ -155,7 +159,7 @@ class ClienteLegado(RegistroLegado):
         return Direccion(*partes) if len(partes) == 3 else None
 
     def validar(self) -> bool:
-        """Valida correo, dirección y tarjeta (franquicia del catálogo, patrón y vigencia; RN-28)."""
+        """Valida correo, dirección y tarjeta (franquicia del catálogo, patrón y vigencia; RN-35)."""
         self._iniciar_validacion()
         if not self._nombre or len(self._nombre) > 120:
             self._errores.append("Nombre vacío o demasiado largo")
@@ -176,7 +180,7 @@ class ClienteLegado(RegistroLegado):
         return self._terminar_validacion()
 
     def a_cliente(self) -> Cliente:
-        """Construye el Cliente con sus direcciones y tarjeta, sin cuenta de acceso (RN-28)."""
+        """Construye el Cliente con sus direcciones y tarjeta, sin cuenta de acceso (RN-35)."""
         self._exigir_valido()
         tarjeta = TarjetaCredito(self._numero_tarjeta, self._vencimiento_tarjeta, self._franquicias[self._franquicia])
         return Cliente(
@@ -320,65 +324,59 @@ class PagoLegado(RegistroLegado):
 
 
 # --------------------------------------------------------------------------------------------------
-# Creadores del Factory Method
+# Creador del Factory Method (variante parametrizada)
 # --------------------------------------------------------------------------------------------------
 
 
-class CreadorRegistroLegado(ABC):
-    """Creador abstracto: declara el método fábrica del subtipo de registro."""
+class CreadorRegistroLegado:
+    """Creador concreto: un único método fábrica instancia el subtipo de registro según el tipo leído (RN-33).
 
-    @abstractmethod
-    def tipo(self) -> str:
-        """Tipo de registro que atiende."""
+    Los catálogos que los registros validan (franquicias, paquetes y planes) se consultan al ``RepositorioCatalogo``
+    la primera vez que se necesitan, así el creador puede armarse aunque la BD no esté disponible.
+    """
 
-    @abstractmethod
-    def crear_registro(self, datos: str) -> RegistroLegado:
-        """Método fábrica: instancia el subtipo de registro."""
+    TIPOS = ("CLIENTE", "HOSTING", "PAGO")
 
-    def procesar(self, datos: str) -> RegistroLegado:
-        """Crea el registro con el método fábrica, lo valida y lo devuelve."""
-        registro = self.crear_registro(datos)
-        registro.validar()
-        return registro
+    def __init__(self, catalogo: RepositorioCatalogo):
+        self._catalogo = catalogo
+        self._franquicias: dict[str, Franquicia | None] = {}
+        self._paquetes: list[PaqueteHosting] | None = None
+        self._planes: list[PlanPago] | None = None
 
+    def crear_registro(self, tipo: str, datos: str) -> RegistroLegado:
+        """Método fábrica: instancia el subtipo que corresponde al tipo (``CLIENTE``, ``HOSTING`` o ``PAGO``)."""
+        clave = (tipo or "").strip().upper()
+        if clave == "CLIENTE":
+            ident, nombre, correo, direccion, numero, telefono, vencimiento, franquicia = _campos(datos, 8)
+            catalogo = self._franquicia(franquicia)
+            return ClienteLegado(
+                ident,
+                nombre,
+                correo,
+                direccion,
+                numero,
+                telefono,
+                _fecha(vencimiento),
+                franquicia,
+                [catalogo] if catalogo is not None else [],
+            )
+        if clave == "HOSTING":
+            ident, cliente, subdominio, paquete, plan, plataforma = _campos(datos, 6)
+            if self._paquetes is None:
+                self._paquetes = list(self._catalogo.listar_paquetes())
+            if self._planes is None:
+                self._planes = list(self._catalogo.listar_planes())
+            return HostingLegado(ident, cliente, subdominio, paquete, plan, plataforma, self._paquetes, self._planes)
+        if clave == "PAGO":
+            ident, cliente, monto, fecha, referencia = _campos(datos, 5)
+            return PagoLegado(ident, cliente, _decimal(monto), _fecha(fecha), referencia)
+        raise ValidacionError("tipo", f"Tipo de registro legado desconocido: {tipo!r}")
 
-class CreadorClienteLegado(CreadorRegistroLegado):
-    """Instancia registros ClienteLegado. Recibe el catálogo de franquicias para validar."""
-
-    def __init__(self, franquicias: list[Franquicia]):
-        self._franquicias = list(franquicias)
-
-    def tipo(self) -> str:
-        return "CLIENTE"
-
-    def crear_registro(self, datos: str) -> RegistroLegado:
-        ident, nombre, correo, direccion, numero, telefono, vencimiento, franquicia = _campos(datos, 8)
-        return ClienteLegado(
-            ident, nombre, correo, direccion, numero, telefono, _fecha(vencimiento), franquicia, self._franquicias
-        )
-
-
-class CreadorHostingLegado(CreadorRegistroLegado):
-    """Instancia registros HostingLegado. Recibe los catálogos de paquetes y planes."""
-
-    def __init__(self, paquetes: list[PaqueteHosting], planes: list[PlanPago]):
-        self._paquetes = list(paquetes)
-        self._planes = list(planes)
-
-    def tipo(self) -> str:
-        return "HOSTING"
-
-    def crear_registro(self, datos: str) -> RegistroLegado:
-        ident, cliente, subdominio, paquete, plan, plataforma = _campos(datos, 6)
-        return HostingLegado(ident, cliente, subdominio, paquete, plan, plataforma, self._paquetes, self._planes)
-
-
-class CreadorPagoLegado(CreadorRegistroLegado):
-    """Instancia registros PagoLegado."""
-
-    def tipo(self) -> str:
-        return "PAGO"
-
-    def crear_registro(self, datos: str) -> RegistroLegado:
-        ident, cliente, monto, fecha, referencia = _campos(datos, 5)
-        return PagoLegado(ident, cliente, _decimal(monto), _fecha(fecha), referencia)
+    def _franquicia(self, nombre: str) -> Franquicia | None:
+        clave = (nombre or "").strip().upper()
+        if clave not in self._franquicias:
+            try:
+                self._franquicias[clave] = self._catalogo.buscar_franquicia(clave)
+            except NoEncontradoError:
+                self._franquicias[clave] = None
+        return self._franquicias[clave]

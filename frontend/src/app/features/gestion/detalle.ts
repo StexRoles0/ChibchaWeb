@@ -1,16 +1,16 @@
 import { ChangeDetectionStrategy, Component, inject, OnInit, signal } from '@angular/core';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
-import { firstValueFrom } from 'rxjs';
 import { ErrorApi } from '../../core/errores';
+import { camposDeDetalle, mensajeConsulta } from '../../core/resultados';
 import { iniciales } from '../../layout/menu';
 import { DialogoConfirmacion } from '../../shared/dialogo-confirmacion';
 import { EtiquetaEstado } from '../../shared/etiqueta-estado';
-import { camposDeDetalle, fechaCorta } from '../../shared/formato';
-import { apiDeTipo, configDeRuta } from './personal';
+import { fechaCorta } from '../../shared/formato';
+import { configDeRuta, servicioDeTipo } from './personal';
 
 /**
  * M-14 · Detalle de empleado o distribuidor (CU-CON-02). *Eliminar* abre la confirmación (EMP-04, DIS-04).
- * Solo muestra lo que trae el contrato: `DetalleDTO.campos` de EMPLEADO o DISTRIBUIDOR.
+ * Solo muestra lo que trae el contrato: `detalleRegistro` de EMPLEADO o DISTRIBUIDOR.
  */
 @Component({
   selector: 'app-detalle-personal',
@@ -81,7 +81,7 @@ import { apiDeTipo, configDeRuta } from './personal';
               <h2 id="t-cargo">Cargo</h2>
               <dl class="lista-datos">
                 <dt>Cargo</dt>
-                <dd>{{ d['rol'] }}</dd>
+                <dd>{{ d['cargo'] }}</dd>
                 <dt>Fecha de registro</dt>
                 <dd>{{ fecha(d['fechaRegistro']) }}</dd>
               </dl>
@@ -98,6 +98,8 @@ import { apiDeTipo, configDeRuta } from './personal';
                 <dd>{{ d['categoria'] }}</dd>
                 <dt>Referidos</dt>
                 <dd>{{ d['referidos'] }}</dd>
+                <dt>Próxima liquidación</dt>
+                <dd>{{ fecha(d['fechaProximaLiquidacion']) }}</dd>
               </dl>
             </section>
           }
@@ -182,7 +184,7 @@ import { apiDeTipo, configDeRuta } from './personal';
 })
 export class DetallePersonal implements OnInit {
   protected readonly config = configDeRuta();
-  private readonly api = apiDeTipo(this.config.tipo);
+  private readonly servicio = servicioDeTipo(this.config);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   protected readonly id = Number(this.route.snapshot.paramMap.get('id'));
@@ -225,7 +227,9 @@ export class DetallePersonal implements OnInit {
     this.error.set(null);
     this.noEncontrado.set(false);
     try {
-      this.datos.set(camposDeDetalle(await firstValueFrom(this.api.detalle(this.id))));
+      const r = await this.servicio.detalle(this.id);
+      if (r.exito) this.datos.set(camposDeDetalle(r.detalleRegistro));
+      else this.error.set(mensajeConsulta(r, 'El detalle no pudo obtenerse.'));
     } catch (e) {
       const err = e as ErrorApi;
       if (err.estado === 404) this.noEncontrado.set(true);
@@ -242,9 +246,13 @@ export class DetallePersonal implements OnInit {
     this.eliminando.set(true);
     this.errorBaja.set(null);
     try {
-      await firstValueFrom(this.api.eliminar(this.id));
+      const r = await this.servicio.eliminar(this.id);
+      if (!r.exito) {
+        this.errorBaja.set(r.mensaje);
+        return;
+      }
       this.confirmando.set(false);
-      this.aviso.set('Se dio de baja el registro.');
+      this.aviso.set(r.mensaje);
       await this.cargar();
     } catch (e) {
       this.errorBaja.set((e as ErrorApi).mensaje);

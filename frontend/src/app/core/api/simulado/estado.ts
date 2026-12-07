@@ -1,4 +1,4 @@
-import { DatosClienteDTO, ResultadoAccesoDTO } from '../dto';
+import { DatosPago, ResultadoConsultaUsuario } from '../dto';
 import { guardar, leer } from './almacen';
 import { fijarUsuarioSimulado, USUARIOS_SIMULADOS, usuarioSimuladoActual } from './sesiones';
 
@@ -17,19 +17,21 @@ export interface ClienteSim {
   codigoPostalFacturacion: string;
   /** Solo los últimos 4 dígitos: el número completo nunca se guarda. */
   ultimos4: string;
-  franquicia: DatosClienteDTO['franquicia'];
+  franquicia: DatosPago['franquicia'];
   vencimiento: string;
   idSuscripcion: number;
-  /** Nombre corto; el subdominio es `<sitio>.chibchaweb.com` (RN-14). */
+  /** Nombre corto; el subdominio es `<sitio>.chibchaweb.co` (RN-14). */
   sitio: string;
   plataforma: 'WINDOWS' | 'UNIX';
   idPaquete: number;
   idPlan: number;
   fechaCorte: string;
   distribuidor: string;
+  /** Estado de la suscripción: pasa a `CANCELADA` al eliminar el perfil (RN-15). */
+  estadoSuscripcion?: 'ACTIVA' | 'EN_MORA' | 'SUSPENDIDA' | 'CANCELADA';
 }
 
-export const DOMINIO_BASE = 'chibchaweb.com';
+export const DOMINIO_BASE = 'chibchaweb.co';
 export const CODIGO_DISTRIBUIDOR_SIM = 'DIS-ANDES1';
 export const DISTRIBUIDOR_SIM = 'Andes Digital SAS';
 
@@ -88,19 +90,30 @@ export function abrirSesionPendiente(nombre: string, correo: string): void {
   fijarUsuarioSimulado('pendiente');
 }
 
-export function sesionDeCliente(c: ClienteSim): ResultadoAccesoDTO {
+export function sesionDeCliente(c: ClienteSim): ResultadoConsultaUsuario {
   return {
     registrado: true,
     idUsuario: c.idUsuario,
-    nombre: c.nombre,
-    correo: c.correo,
     tipoUsuario: 'CLIENTE',
     operaciones: [],
+    datosAutenticados: {
+      identificadorExterno: `sub-${c.correo}`,
+      nombre: c.nombre,
+      correo: c.correo,
+    },
+  };
+}
+
+export function sesionDePendiente(nombre: string, correo: string): ResultadoConsultaUsuario {
+  return {
+    registrado: false,
+    operaciones: [],
+    datosAutenticados: { identificadorExterno: `sub-${correo}`, nombre, correo },
   };
 }
 
 /** La sesión del modo simulado, o `null` si no hay (401). */
-export function sesionActual(): ResultadoAccesoDTO | null {
+export function sesionActual(): ResultadoConsultaUsuario | null {
   const usuario = usuarioSimuladoActual();
   if (usuario === 'cliente') {
     const c = clienteActual();
@@ -108,14 +121,16 @@ export function sesionActual(): ResultadoAccesoDTO | null {
   }
   if (usuario === 'pendiente') {
     const i = identidadPendiente();
-    return i
-      ? { registrado: false, nombre: i.nombre, correo: i.correo, tipoUsuario: '', operaciones: [] }
-      : USUARIOS_SIMULADOS.pendiente;
+    return i ? sesionDePendiente(i.nombre, i.correo) : USUARIOS_SIMULADOS.pendiente;
   }
   return USUARIOS_SIMULADOS[usuario];
 }
 
-/** Falla forzada para probar estados: localStorage `chibchaweb.simulado.falla` = contingencia | inactivo. */
+/**
+ * Falla forzada para probar estados: localStorage `chibchaweb.simulado.falla` =
+ * `contingencia` (las escrituras quedan respaldadas: 202) | `caida` (ResultadoConsulta con exito=false; el perfil da 503) |
+ * `inactivo` | `migracion` (la ejecución real se revierte).
+ */
 export function fallaForzada(): string {
   try {
     return localStorage.getItem('chibchaweb.simulado.falla') ?? '';

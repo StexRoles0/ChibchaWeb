@@ -18,7 +18,7 @@
       </p>
 
       @if (error(); as e) {
-        <p class="aviso error" role="alert">{{ e }}</p>
+        <p class="aviso error" role="alert" data-codigo="acceso-error">{{ e }}</p>
       }
 
       @if (modoPrueba) {
@@ -59,6 +59,10 @@
       <button type="button" class="opcion" [disabled]="ocupado()" (click)="iniciar()">
         Crear una cuenta
       </button>
+
+      <p class="bloqueo">
+        Por seguridad, el acceso se bloquea temporalmente tras tres intentos fallidos.
+      </p>
 
       <p class="nota">
         <span aria-hidden="true">ℹ️</span> Al crear la cuenta también te autenticarás con el

@@ -1,19 +1,18 @@
 import { ChangeDetectionStrategy, Component, inject, OnInit, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
-import { ConsultasApi } from '../../core/api/consultas.api';
-import { DistribuidoresApi } from '../../core/api/distribuidores.api';
-import { ResumenDTO } from '../../core/api/dto';
-import { EmpleadosApi } from '../../core/api/empleados.api';
+import { ConsultasApi, TipoConsulta } from '../../core/api/consultas.api';
 import { SesionStore } from '../../core/auth/sesion.store';
-import { esActivo } from './personal';
+import { filasDe } from '../../core/resultados';
+import { aFilaDistribuidor, aFilaEmpleado, FilaPersonal } from './personal';
 
 /** Conteo de activos: número, `null` mientras carga o `'error'` si la consulta falló. */
 type Conteo = number | null | 'error';
 
 /**
- * M-11 · Inicio de gestión. Los contadores se derivan de los listados del contrato
- * (`GET /empleados`, `GET /distribuidores`, `GET /consultas/CLIENTE`) contando los activos.
+ * M-11 · Inicio de gestión. Los contadores se derivan de `consultarListado(EMPLEADO)` y
+ * `consultarListado(DISTRIBUIDOR)` contando los activos (y la categoría de los distribuidores).
+ * "Altas del mes" no se muestra: los listados no traen la fecha de registro.
  */
 @Component({
   selector: 'app-inicio-gestion',
@@ -23,7 +22,7 @@ type Conteo = number | null | 'error';
     <section class="pagina">
       <div>
         <h1>Panel de gestión</h1>
-        <p class="subtitulo">Administra el personal, los distribuidores y consulta los clientes.</p>
+        <p class="subtitulo">Administra el personal y los distribuidores.</p>
       </div>
 
       <div class="rejilla" role="list" aria-label="Resumen">
@@ -39,12 +38,9 @@ type Conteo = number | null | 'error';
             <p class="cifra" [attr.aria-busy]="distribuidores() === null">
               {{ texto(distribuidores()) }}
             </p>
-          </article>
-        }
-        @if (puedeClientes) {
-          <article class="tarjeta" role="listitem">
-            <h2 class="rotulo">Clientes activos</h2>
-            <p class="cifra" [attr.aria-busy]="clientes() === null">{{ texto(clientes()) }}</p>
+            @if (categorias(); as c) {
+              <p class="detalle">{{ c }}</p>
+            }
           </article>
         }
       </div>
@@ -70,16 +66,14 @@ type Conteo = number | null | 'error';
             <span class="flecha" aria-hidden="true">→</span>
           </a>
         }
-        @if (puedeClientes) {
-          <a class="tarjeta atajo" routerLink="/gestion/clientes">
-            <span class="ficha" aria-hidden="true">C</span>
-            <span>
-              <strong>Clientes</strong>
-              <span class="detalle">Consulta básica y detallada</span>
-            </span>
-            <span class="flecha" aria-hidden="true">→</span>
-          </a>
-        }
+        <a class="tarjeta atajo" routerLink="/soporte/reportar">
+          <span class="ficha" aria-hidden="true">N</span>
+          <span>
+            <strong>Reportar novedad</strong>
+            <span class="detalle">Registrar un ticket de soporte</span>
+          </span>
+          <span class="flecha" aria-hidden="true">→</span>
+        </a>
       </nav>
     </section>
   `,
@@ -140,35 +134,43 @@ type Conteo = number | null | 'error';
 })
 export class InicioGestion implements OnInit {
   private readonly sesion = inject(SesionStore);
-  private readonly empleadosApi = inject(EmpleadosApi);
-  private readonly distribuidoresApi = inject(DistribuidoresApi);
-  private readonly consultasApi = inject(ConsultasApi);
+  private readonly consultas = inject(ConsultasApi);
 
   protected readonly puedeEmpleados = this.sesion.tieneOperacion('GESTIONAR_EMPLEADOS');
   protected readonly puedeDistribuidores = this.sesion.tieneOperacion('GESTIONAR_DISTRIBUIDORES');
-  protected readonly puedeClientes = this.sesion.tieneOperacion('CONSULTAR_REGISTROS');
 
   protected readonly empleados = signal<Conteo>(null);
   protected readonly distribuidores = signal<Conteo>(null);
-  protected readonly clientes = signal<Conteo>(null);
+  /** "7 Premium · 35 Básicos" */
+  protected readonly categorias = signal<string | null>(null);
 
-  ngOnInit(): void {
-    if (this.puedeEmpleados) void this.contar(this.empleadosApi.listar(), this.empleados);
-    if (this.puedeDistribuidores) {
-      void this.contar(this.distribuidoresApi.listar(), this.distribuidores);
+  async ngOnInit(): Promise<void> {
+    if (this.puedeEmpleados) {
+      const filas = await this.leer('EMPLEADO', aFilaEmpleado);
+      this.empleados.set(filas ? filas.filter((f) => f.activo).length : 'error');
     }
-    if (this.puedeClientes) void this.contar(this.consultasApi.basico('CLIENTE'), this.clientes);
+    if (this.puedeDistribuidores) {
+      const filas = await this.leer('DISTRIBUIDOR', aFilaDistribuidor);
+      if (!filas) {
+        this.distribuidores.set('error');
+        return;
+      }
+      const activos = filas.filter((f) => f.activo);
+      this.distribuidores.set(activos.length);
+      const premium = activos.filter((f) => f['categoria'] === 'Premium').length;
+      this.categorias.set(`${premium} Premium · ${activos.length - premium} Básicos`);
+    }
   }
 
-  private async contar(
-    consulta: ReturnType<EmpleadosApi['listar']>,
-    destino: { set(v: Conteo): void },
-  ): Promise<void> {
+  private async leer(
+    tipo: TipoConsulta,
+    aFila: (c: string[]) => FilaPersonal,
+  ): Promise<FilaPersonal[] | null> {
     try {
-      const lista: ResumenDTO[] = await firstValueFrom(consulta);
-      destino.set(lista.filter((r) => esActivo(r.estado)).length);
+      const r = await firstValueFrom(this.consultas.consultarListado(tipo));
+      return r.exito ? filasDe(r).map(aFila) : null;
     } catch {
-      destino.set('error');
+      return null;
     }
   }
 

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import re
 from abc import ABC, abstractmethod
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from chibchaweb.dominio._comun import (
@@ -13,18 +14,14 @@ from chibchaweb.dominio._comun import (
     es_correo,
     misma_entidad,
     propiedad_id,
+    sumar_meses,
     texto_obligatorio,
 )
-from chibchaweb.dominio.errores import (
-    EstadoInvalidoError,
-    NoEncontradoError,
-    ReglaNegocioError,
-    ValidacionError,
-)
+from chibchaweb.dominio.errores import ReglaNegocioError, ValidacionError
+from chibchaweb.dominio.facturacion import CategoriaBasica, CategoriaDistribuidor, CategoriaPremium, Comision
 
 if TYPE_CHECKING:
     from chibchaweb.dominio.cuentas.medios_pago import Direccion, MedioPago
-    from chibchaweb.dominio.facturacion import CategoriaDistribuidor, Comision
     from chibchaweb.dominio.hospedaje import Suscripcion
     from chibchaweb.dominio.integraciones import IdentidadExterna, ValidadorMedioPago
 
@@ -69,9 +66,6 @@ class Usuario(ABC):
     """Datos comunes de toda persona registrada (clientes, empleados y distribuidores)."""
 
     id = propiedad_id()
-    # Empleado y Distribuidor dados de baja no se modifican (cambiar el correo de una baja lógica rompería la
-    # unicidad); el cliente inactivo lo rechaza el servicio con UsuarioInactivoError (RN-09).
-    _inactivo_inmodificable = False
 
     def __init__(
         self,
@@ -106,7 +100,6 @@ class Usuario(ABC):
 
     @nombre.setter
     def nombre(self, valor: str) -> None:
-        self._exigir_modificable()
         self._nombre = texto_obligatorio(valor, "nombre", 120)
         self._tocar()
 
@@ -116,7 +109,6 @@ class Usuario(ABC):
 
     @correo.setter
     def correo(self, valor: str) -> None:
-        self._exigir_modificable()
         self._correo = _validar_correo(valor)
         self._tocar()
 
@@ -126,7 +118,6 @@ class Usuario(ABC):
 
     @telefono.setter
     def telefono(self, valor: str) -> None:
-        self._exigir_modificable()
         self._telefono = _validar_telefono(valor)
         self._tocar()
 
@@ -151,29 +142,28 @@ class Usuario(ABC):
     def es_autenticable(self) -> bool:
         """Indica si el tipo de usuario puede ingresar al sistema."""
 
-    def vincular_cuenta(self, identidad: IdentidadExterna) -> None:
-        """Crea la CuentaAcceso con el identificador verificado (RN-06)."""
-        if not self.es_autenticable():
-            raise ReglaNegocioError("Este tipo de usuario no puede ingresar al sistema")
-        if self._cuenta is not None:
-            raise ReglaNegocioError("El usuario ya tiene una cuenta de acceso vinculada")
+    def vincular_cuenta(self, identidad: IdentidadExterna) -> bool:
+        """Crea la CuentaAcceso con el identificador verificado; ``False`` si no es autenticable o ya tiene cuenta
+        (RN-03)."""
+        if not self.es_autenticable() or self._cuenta is not None:
+            return False
         self._cuenta = CuentaAcceso(
             identificador_externo=identidad.identificador_externo,
             proveedor=_proveedor_de(identidad.identificador_externo),
             titular=self,
         )
         self._tocar()
+        return True
 
-    def inactivar(self) -> None:
-        """Baja lógica: activo = false (RN-09)."""
+    def inactivar(self) -> bool:
+        """Baja lógica (activo = false); ``False`` si ya estaba inactivo (RN-15, C-01)."""
+        if not self._activo:
+            return False
         self._activo = False
         self._tocar()
+        return True
 
     # --- auxiliares ---------------------------------------------------------------------------
-    def _exigir_modificable(self) -> None:
-        if self._inactivo_inmodificable and not self._activo:
-            raise EstadoInvalidoError("El usuario está inactivo y no admite cambios")
-
     def _tocar(self) -> None:
         self._fecha_modificacion = max(ahora(), self._fecha_registro)
 
@@ -267,20 +257,18 @@ class Cliente(Usuario):
     def es_autenticable(self) -> bool:
         return True
 
-    def asociar_distribuidor(self, distribuidor: Distribuidor) -> None:
-        """Vincula al cliente con el distribuidor que lo refirió (RN-13)."""
-        if not distribuidor.activo:
-            raise ReglaNegocioError("El distribuidor no está activo")
-        if self._distribuidor is not None and not misma_entidad(self._distribuidor, distribuidor):
-            raise ReglaNegocioError("El cliente ya está asociado a otro distribuidor")
+    def asociar_distribuidor(self, distribuidor: Distribuidor) -> bool:
+        """Vincula al cliente con el distribuidor que lo refirió; ``False`` si ya tiene uno o el distribuidor está
+        inactivo (RN-11)."""
+        if self._distribuidor is not None or not distribuidor.activo:
+            return False
         self._distribuidor = distribuidor
+        return True
 
     def validar_datos_facturacion(self, validador: ValidadorMedioPago) -> bool:
-        """Valida las dos direcciones y delega en el medio de pago su validación (RF01, RN-10)."""
-        if not self._residencia.validar():
-            raise ValidacionError("residencia", "La dirección de residencia no es válida")
-        if not self._facturacion.validar():
-            raise ValidacionError("facturacion", "La dirección de facturación no es válida")
+        """Valida las dos direcciones y delega en el medio de pago su validación (RF01, RN-08)."""
+        if not self._residencia.validar() or not self._facturacion.validar():
+            return False
         return self._medio_pago.validar(validador)
 
     def agregar_suscripcion(self, suscripcion: Suscripcion) -> None:
@@ -290,20 +278,17 @@ class Cliente(Usuario):
             return
         self._suscripciones.append(suscripcion)
 
-    def cancelar_suscripcion(self, suscripcion: Suscripcion) -> None:
-        """Suspende y retira la suscripción de la colección (RN-09)."""
+    def cancelar_suscripcion(self, suscripcion: Suscripcion) -> bool:
+        """Cancela una suscripción propia; ``False`` si no le pertenece (RN-15)."""
         for actual in self._suscripciones:
             if misma_entidad(actual, suscripcion):
-                actual.suspender()
-                self._suscripciones.remove(actual)
-                return
-        raise NoEncontradoError("La suscripción no pertenece al cliente")
+                actual.cancelar()  # ya cancelada: la baja del cliente sigue siendo válida
+                return True
+        return False
 
 
 class Empleado(Usuario):
     """Usuario del personal interno; sus permisos dependen del rol."""
-
-    _inactivo_inmodificable = True
 
     def __init__(
         self,
@@ -330,7 +315,6 @@ class Empleado(Usuario):
 
     @documento.setter
     def documento(self, valor: str) -> None:
-        self._exigir_modificable()
         self._documento = _validar_documento(valor)
         self._tocar()
 
@@ -338,24 +322,26 @@ class Empleado(Usuario):
     def rol(self) -> Rol:
         return self._rol
 
+    # El modelo no tiene operación para editar el rol y CU-EMP-03 lo edita (ver el informe de la fase A).
+    @rol.setter
+    def rol(self, valor: Rol) -> None:
+        if valor is None:
+            raise ValidacionError("rol", "El rol es obligatorio")
+        self._rol = valor
+        self._tocar()
+
     def es_autenticable(self) -> bool:
         return True
-
-    def cambiar_rol(self, nuevo: Rol) -> None:
-        self._exigir_modificable()
-        if nuevo is None:
-            raise ValidacionError("rol", "El rol es obligatorio")
-        self._rol = nuevo
-        self._tocar()
 
     def puede_realizar(self, operacion: str) -> bool:
         return self._rol.permite(operacion)
 
 
 class Distribuidor(Usuario):
-    """Usuario que refiere clientes a cambio de una comisión. No se autentica."""
+    """Usuario que refiere clientes a cambio de una comisión. No se autentica.
 
-    _inactivo_inmodificable = True
+    Es el contexto de la estrategia de categoría (Strategy) y liquida sus propias comisiones (RN-24 a RN-27).
+    """
 
     def __init__(
         self,
@@ -370,6 +356,9 @@ class Distribuidor(Usuario):
         fecha_modificacion: datetime | None = None,
         referidos: list[Cliente] | None = None,
         comisiones: list[Comision] | None = None,
+        intentos_liquidacion: int = 0,
+        categoria: CategoriaDistribuidor | None = None,
+        fecha_proxima_liquidacion: date | None = None,
     ):
         super().__init__(nombre, correo, telefono, id, activo, fecha_registro, fecha_modificacion, None)
         self._documento = _validar_documento(documento)
@@ -379,6 +368,12 @@ class Distribuidor(Usuario):
         self._codigo = codigo
         self._referidos: list[Cliente] = list(referidos or [])
         self._comisiones: list[Comision] = list(comisiones or [])
+        if not isinstance(intentos_liquidacion, int) or intentos_liquidacion < 0:
+            raise ValidacionError("intentosLiquidacion", "Los intentos de liquidación deben ser un entero ≥ 0")
+        self._intentos_liquidacion = intentos_liquidacion
+        self._categoria = categoria if categoria is not None else CategoriaBasica()  # RN-13: empieza BASICA
+        # RN-13: la primera liquidación es un mes después del alta.
+        self._fecha_proxima_liquidacion = fecha_proxima_liquidacion or sumar_meses(self._fecha_registro.date(), 1)
 
     @property
     def documento(self) -> str:
@@ -386,7 +381,6 @@ class Distribuidor(Usuario):
 
     @documento.setter
     def documento(self, valor: str) -> None:
-        self._exigir_modificable()
         self._documento = _validar_documento(valor)
         self._tocar()
 
@@ -402,12 +396,27 @@ class Distribuidor(Usuario):
     def comisiones(self) -> tuple[Comision, ...]:
         return tuple(self._comisiones)
 
+    @property
+    def intentos_liquidacion(self) -> int:
+        return self._intentos_liquidacion
+
+    @property
+    def categoria(self) -> CategoriaDistribuidor:
+        return self._categoria
+
+    @property
+    def fecha_proxima_liquidacion(self) -> date:
+        return self._fecha_proxima_liquidacion
+
     def es_autenticable(self) -> bool:
         return False
 
-    def agregar_referido(self, cliente: Cliente) -> None:
-        if not any(misma_entidad(c, cliente) for c in self._referidos):
-            self._referidos.append(cliente)
+    def agregar_referido(self, cliente: Cliente) -> bool:
+        """Añade un cliente a sus referidos; ``False`` si ya estaba."""
+        if any(misma_entidad(c, cliente) for c in self._referidos):
+            return False
+        self._referidos.append(cliente)
+        return True
 
     def cantidad_referidos(self) -> int:
         return len(self._referidos)
@@ -416,15 +425,69 @@ class Distribuidor(Usuario):
         if not any(misma_entidad(c, comision) for c in self._comisiones):
             self._comisiones.append(comision)
 
-    def determinar_categoria(self, categorias: list[CategoriaDistribuidor]) -> CategoriaDistribuidor:
-        """Recorre las estrategias y devuelve la que aplica a su cantidad de referidos (RN-19)."""
-        if not categorias:
-            raise ReglaNegocioError("Se necesita al menos una categoría de distribuidor")
+    def registrar_intento_fallido(self) -> int:
+        """Suma un intento de liquidación fallido y devuelve el total (RN-27)."""
+        self._intentos_liquidacion += 1
+        return self._intentos_liquidacion
+
+    def reiniciar_intentos(self) -> None:
+        """Pone en cero los intentos tras una liquidación exitosa (RN-27)."""
+        self._intentos_liquidacion = 0
+
+    def recalcular_categoria(self, opciones: list[CategoriaDistribuidor]) -> bool:
+        """Asigna la estrategia cuyo ``aplica_a`` es verdadero para su cantidad de referidos (RN-24).
+
+        Devuelve ``True`` si la categoría cambió.
+        """
         cantidad = self.cantidad_referidos()
-        for categoria in categorias:
-            if categoria.aplica_a(cantidad):
-                return categoria
-        raise ReglaNegocioError(f"Ninguna categoría aplica a {cantidad} referidos")
+        for opcion in opciones:
+            if opcion.aplica_a(cantidad):
+                cambio = opcion.nombre() != self._categoria.nombre()
+                self._categoria = opcion
+                return cambio
+        return False
+
+    def porcentaje_comision(self) -> Decimal:
+        """Delega en la categoría vigente (Strategy)."""
+        return self._categoria.porcentaje()
+
+    def requiere_liquidacion(self, fecha: date) -> bool:
+        """Su periodo cerró en la fecha dada o quedó pendiente de un día anterior (RN-25)."""
+        return self._fecha_proxima_liquidacion <= fecha
+
+    def liquidar(self, fecha_corte: date) -> Comision | None:
+        """Crea la Comision con los pagos exitosos no comisionados de sus referidos (RN-26).
+
+        Recalcula la categoría, toma los pagos del periodo, guarda categoría y porcentaje aplicados y marca cada pago
+        como comisionado. Si no hay pagos devuelve ``None``. En ambos casos la próxima liquidación queda un mes después
+        (nunca en o antes de ``fecha_corte``).
+        """
+        self.recalcular_categoria([CategoriaBasica(), CategoriaPremium()])
+        inicio = min(sumar_meses(self._fecha_proxima_liquidacion, -1), fecha_corte)
+        comision = Comision(
+            inicio,
+            fecha_corte,
+            self.cantidad_referidos(),
+            self._categoria.nombre(),
+            self._categoria.porcentaje(),
+            self,
+        )
+        for cliente in self._referidos:
+            for suscripcion in cliente.suscripciones:
+                for pago in suscripcion.pagos:
+                    if inicio <= pago.fecha.date() <= fecha_corte:
+                        comision.agregar_pago_base(pago)  # False si no está disponible: se omite
+        self._avanzar_liquidacion(fecha_corte)
+        if not comision.pagos_base:
+            return None
+        self.agregar_comision(comision)
+        return comision
+
+    def _avanzar_liquidacion(self, fecha_corte: date) -> None:
+        proxima = sumar_meses(self._fecha_proxima_liquidacion, 1)
+        while proxima <= fecha_corte:
+            proxima = sumar_meses(proxima, 1)
+        self._fecha_proxima_liquidacion = proxima
 
 
 # --------------------------------------------------------------------------------------------------
@@ -510,9 +573,12 @@ class Rol:
         if operacion not in self._operaciones:
             self._operaciones.append(operacion)
 
-    def revocar(self, operacion: str) -> None:
-        if operacion in self._operaciones:
-            self._operaciones.remove(operacion)
+    def revocar(self, operacion: str) -> bool:
+        """Retira una operación permitida; ``False`` si no la tenía."""
+        if operacion not in self._operaciones:
+            return False
+        self._operaciones.remove(operacion)
+        return True
 
     def permite(self, operacion: str) -> bool:
         return operacion in self._operaciones

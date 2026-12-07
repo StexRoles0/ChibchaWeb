@@ -10,6 +10,7 @@ JOIN (VALUES
   ('Gestión',       'GESTIONAR_EMPLEADOS'),
   ('Gestión',       'GESTIONAR_DISTRIBUIDORES'),
   ('Gestión',       'CONSULTAR_REGISTROS'),
+  ('Administrador', 'CONSULTAR_REGISTROS'),
   ('Gestión',       'REGISTRAR_TICKET'),
   ('Soporte',       'ATENDER_TICKETS'),
   ('Soporte',       'REGISTRAR_TICKET'),
@@ -39,4 +40,6 @@ WITH u AS (
   INSERT INTO usuario (tipo, nombre, correo, telefono)
   VALUES ('DISTRIBUIDOR', 'Andes Digital SAS', 'contacto@andesdigital.co', '6015556677')
   RETURNING id)
-INSERT INTO distribuidor (id, documento, codigo) SELECT id, '900123456', 'DIS-ANDES1' FROM u;
+-- Primera liquidación un mes después del alta (periodo mensual).
+INSERT INTO distribuidor (id, documento, codigo, fecha_proxima_liquidacion)
+SELECT id, '900123456', 'DIS-ANDES1', CURRENT_DATE + INTERVAL '1 month' FROM u;

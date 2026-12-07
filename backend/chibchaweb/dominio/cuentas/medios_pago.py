@@ -13,8 +13,9 @@ from chibchaweb.dominio.errores import ValidacionError
 if TYPE_CHECKING:
     from chibchaweb.dominio.integraciones import ValidadorMedioPago
 
-_PATRON_CODIGO_POSTAL = re.compile(r"^[A-Za-z0-9]{4,10}$")  # RN-10
-_PATRON_CODIGO_SEGURIDAD = re.compile(r"^[0-9]{3,4}$")  # modelo: 3 o 4 dígitos (P-11)
+_PATRON_CODIGO_POSTAL = re.compile(r"^[A-Za-z0-9]{4,10}$")  # RN-08
+_PATRON_CODIGO_SEGURIDAD = re.compile(r"^[0-9]{3,4}$")  # modelo: 3 o 4 dígitos
+_PATRON_NUMERO = re.compile(r"^[0-9]{13,19}$")
 
 
 # --------------------------------------------------------------------------------------------------
@@ -51,7 +52,7 @@ class Direccion:
         return self._pais
 
     def validar(self) -> bool:
-        """Campos obligatorios completos; código postal alfanumérico de 4 a 10 (RN-10)."""
+        """Campos obligatorios completos; código postal alfanumérico de 4 a 10 (RN-08)."""
         return (
             0 < len(self._linea) <= 150
             and 0 < len(self._ciudad) <= 80
@@ -87,8 +88,9 @@ class MedioPago(ABC):
 class TarjetaCredito(MedioPago):
     """Tarjeta de crédito de una franquicia aceptada.
 
-    El código de seguridad solo vive en memoria hasta que se valida; después se descarta (RN-12).
-    Ni el número completo ni el código aparecen en ``repr``.
+    El código de seguridad solo vive en memoria hasta que se valida; después se descarta (RN-10).
+    Ni el número completo ni el código aparecen en ``repr``. El constructor no rechaza datos mal formados:
+    ``validar`` los evalúa y devuelve ``False`` (C-01).
     """
 
     def __init__(
@@ -101,8 +103,6 @@ class TarjetaCredito(MedioPago):
     ):
         super().__init__(id)
         self._numero = re.sub(r"[\s-]", "", numero or "")
-        if not re.fullmatch(r"[0-9]{13,19}", self._numero):
-            raise ValidacionError("numeroTarjeta", "El número de tarjeta debe tener de 13 a 19 dígitos")
         if not isinstance(vencimiento, date):
             raise ValidacionError("vencimiento", "La fecha de vencimiento es obligatoria")
         self._vencimiento = vencimiento
@@ -130,26 +130,25 @@ class TarjetaCredito(MedioPago):
         return self._franquicia
 
     def validar(self, validador: ValidadorMedioPago) -> bool:
-        """RN-11, en orden: patrón de la franquicia, vigencia, código de seguridad y verificación externa."""
+        """RN-09, en orden: 13 a 19 dígitos con el patrón de la franquicia, vigencia, código de 3 o 4 dígitos y
+        verificación externa. Devuelve ``False`` si algo falla; el código de seguridad se descarta siempre."""
         try:
-            if not self._franquicia.reconoce_numero(self._numero):
-                raise ValidacionError("numeroTarjeta", f"El número no corresponde a {self._franquicia.nombre}")
-            if not self.esta_vigente():
-                raise ValidacionError("vencimiento", "La tarjeta está vencida")
-            if not _PATRON_CODIGO_SEGURIDAD.match(self._codigo_seguridad or ""):
-                raise ValidacionError("codigoSeguridad", "El código de seguridad no es válido")
-            if not validador.verificar(self):
-                raise ValidacionError("numeroTarjeta", "El verificador externo rechazó la tarjeta")
-            return True
+            return (
+                _PATRON_NUMERO.match(self._numero) is not None
+                and self._franquicia.reconoce_numero(self._numero)
+                and self.esta_vigente()
+                and _PATRON_CODIGO_SEGURIDAD.match(self._codigo_seguridad or "") is not None
+                and bool(validador.verificar(self))
+            )
         finally:
-            self._codigo_seguridad = None  # RN-12: nunca se conserva
+            self._codigo_seguridad = None  # RN-10: nunca se conserva
 
     def esta_vigente(self) -> bool:
-        """Vigente si el vencimiento es ≥ al primer día del mes actual (RN-11 b)."""
+        """Vigente si el vencimiento es ≥ al primer día del mes actual (RN-09 b)."""
         return self._vencimiento >= hoy().replace(day=1)
 
     def descripcion(self) -> str:
-        """Número enmascarado, p. ej. ``VISA •••• 4242`` (RN-12)."""
+        """Número enmascarado, p. ej. ``VISA •••• 4242`` (RN-10)."""
         return f"{self._franquicia.nombre} •••• {self._numero[-4:]}"
 
     def __repr__(self) -> str:

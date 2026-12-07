@@ -22,23 +22,25 @@ import {
   switchMap,
   tap,
 } from 'rxjs';
-import { ResumenDTO } from '../../core/api/dto';
+import { ConsultasApi } from '../../core/api/consultas.api';
 import { SoporteApi } from '../../core/api/soporte.api';
 import { ErrorApi } from '../../core/errores';
+import { filasDe, mensajeConsulta } from '../../core/resultados';
 import { Campo } from '../../shared/campo';
 import { etiquetaCategoria } from '../../shared/categoria-ticket';
-import { campoDelError, ErroresCampo } from '../../shared/errores-formulario';
+import { ErroresCampo } from '../../shared/errores-formulario';
 import { EtiquetaEstado } from '../../shared/etiqueta-estado';
 import { fechaHoraCorta, fechaLarga, hoyIso } from '../../shared/formato';
 import { noVacio } from '../../shared/formularios/validadores';
-import { aTicket, nivelSiguiente, Ticket } from './ticket';
+import { aFilaTicket, aTicket, FilaTicket, nivelSiguiente, Ticket } from './ticket';
 
 type CargaDetalle = { ticket: Ticket } | { error: ErrorApi } | null;
 
 /**
  * M-17 · Bandeja de tickets (CU-SOP-02, CU-SOP-03). Lista del día a la izquierda
- * (`GET /tickets/diarios?fecha=`); al elegir uno, el detalle con movimientos, observación
- * obligatoria y *Marcar resuelto* / *Escalar de nivel* (`POST /tickets/{id}/enrutamiento`).
+ * (`GET /tickets/diarios?fecha=`); al elegir uno, el detalle (`GET /consultas/TICKET/{id}`) con
+ * movimientos, observación obligatoria y *Marcar resuelto* / *Escalar de nivel*
+ * (`POST /tickets/{id}/resolver` o `/escalar`). Una regla incumplida llega como `exito=false`.
  */
 @Component({
   selector: 'app-bandeja',
@@ -93,11 +95,11 @@ type CargaDetalle = { ticket: Ticket } | { error: ErrorApi } | null;
                           class="num"
                           [routerLink]="['/soporte/tickets', f.id]"
                           [attr.aria-current]="f.id === id() ? 'true' : null"
-                          >#{{ f.id }}<span class="solo-lector"> {{ tipo(f.titulo) }}</span></a
+                          >#{{ f.id }}<span class="solo-lector"> {{ tipo(f.categoria) }}</span></a
                         >
                       </td>
-                      <td>{{ tipo(f.titulo) }}</td>
-                      <td>{{ f.subtitulo }}</td>
+                      <td>{{ tipo(f.categoria) }}</td>
+                      <td>{{ f.nivel }}</td>
                       <td><app-etiqueta-estado [estado]="f.estado" /></td>
                     </tr>
                   } @empty {
@@ -128,8 +130,6 @@ type CargaDetalle = { ticket: Ticket } | { error: ErrorApi } | null;
               <dd>{{ t.reportante }}</dd>
               <dt>Tipo</dt>
               <dd>{{ tipo(t.categoria) }}</dd>
-              <dt>Sitio</dt>
-              <dd>{{ t.sitio || '—' }}</dd>
               <dt>Fecha</dt>
               <dd>{{ fechaHora(t.fechaCreacion) }}</dd>
               <dt>Descripción</dt>
@@ -338,6 +338,7 @@ type CargaDetalle = { ticket: Ticket } | { error: ErrorApi } | null;
 })
 export class Bandeja implements OnInit {
   private readonly api = inject(SoporteApi);
+  private readonly consultas = inject(ConsultasApi);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
@@ -360,7 +361,7 @@ export class Bandeja implements OnInit {
   );
   protected readonly id = toSignal(this.id$, { initialValue: null });
 
-  protected readonly filas = signal<ResumenDTO[]>([]);
+  protected readonly filas = signal<FilaTicket[]>([]);
   protected readonly cargandoLista = signal(true);
   protected readonly errorLista = signal<string | null>(null);
   private readonly refrescoLista = new Subject<void>();
@@ -406,10 +407,15 @@ export class Bandeja implements OnInit {
           this.errorLista.set(null);
         }),
         switchMap((f) =>
-          this.api.diarios(f).pipe(
+          this.api.consultarTicketsDiario(f).pipe(
+            map((r) => {
+              if (r.exito) return filasDe(r).map(aFilaTicket);
+              this.errorLista.set(mensajeConsulta(r, 'Los tickets no pudieron obtenerse.'));
+              return [];
+            }),
             catchError((e: ErrorApi) => {
               this.errorLista.set(e.mensaje);
-              return of<ResumenDTO[]>([]);
+              return of<FilaTicket[]>([]);
             }),
           ),
         ),
@@ -439,8 +445,18 @@ export class Bandeja implements OnInit {
         switchMap((id) => {
           if (id === null) return of<CargaDetalle>(null);
           this.cargandoDetalle.set(true);
-          return this.api.detalle(id).pipe(
-            map((d): CargaDetalle => ({ ticket: aTicket(d) })),
+          return this.consultas.consultarDetalle('TICKET', id).pipe(
+            map((r): CargaDetalle =>
+              r.exito
+                ? { ticket: aTicket(id, r) }
+                : {
+                    error: {
+                      codigo: 'ERROR',
+                      estado: 200,
+                      mensaje: mensajeConsulta(r, 'No pudo obtenerse el ticket.'),
+                    },
+                  },
+            ),
             catchError((error: ErrorApi) => of<CargaDetalle>({ error })),
           );
         }),
@@ -486,37 +502,30 @@ export class Bandeja implements OnInit {
       return;
     }
     this.enviando.set(true);
-    const destino = this.siguiente();
     try {
-      await firstValueFrom(
-        this.api.enrutar(t.id, {
-          escalar,
-          observacion: this.form.controls.observacion.value.trim(),
-        }),
+      const r = await firstValueFrom(
+        escalar
+          ? this.api.escalarTicket(t.id, this.form.controls.observacion.value.trim())
+          : this.api.marcarResuelto(t.id, this.form.controls.observacion.value.trim()),
       );
+      if (!r.exito) {
+        // Regla incumplida (último nivel, ya resuelto…): se muestra el `mensaje`.
+        queueMicrotask(() => this.errorAccion.set(r.mensaje));
+        this.refrescoDetalle.next();
+        this.refrescoLista.next();
+        return;
+      }
       this.form.reset();
       this.refrescoDetalle.next();
       this.refrescoLista.next();
       // El aviso se fija después del refresco porque este lo limpia.
-      queueMicrotask(() =>
-        this.aviso.set(
-          escalar
-            ? `Ticket #${t.id} escalado a ${destino}.`
-            : `Ticket #${t.id} marcado como resuelto.`,
-        ),
-      );
+      queueMicrotask(() => this.aviso.set(r.mensaje));
     } catch (e) {
       const err = e as ErrorApi;
-      const campo = campoDelError(err);
-      if (campo && campo in this.form.controls) {
-        this.errores.fijar(campo, err.mensaje);
-      } else if (err.codigo !== 'CONTINGENCIA') {
-        queueMicrotask(() => this.errorAccion.set(err.mensaje));
-        // 409 y 404: el ticket cambió; se vuelve a leer para mostrar su estado actual.
-        if (err.estado === 409 || err.estado === 404) {
-          this.refrescoDetalle.next();
-          this.refrescoLista.next();
-        }
+      queueMicrotask(() => this.errorAccion.set(err.mensaje));
+      if (err.estado === 404) {
+        this.refrescoDetalle.next();
+        this.refrescoLista.next();
       }
     } finally {
       this.enviando.set(false);

@@ -2,9 +2,13 @@ import { HttpClient } from '@angular/common/http';
 import { inject, Injectable } from '@angular/core';
 import { Observable } from 'rxjs';
 import { environment } from '../../../environments/environment';
-import { ResultadoMigracionDTO } from './dto';
-
-export type EstadoMigracion = 'EJECUTADA' | 'REVERTIDA' | 'CANCELADA';
+import {
+  LogSimulacion,
+  ReporteMigracion,
+  ResultadoMigracion,
+  ResultadoOperacion,
+  ResultadoSimulacion,
+} from './dto';
 
 /** ServicioMigracion (permiso MIGRAR_DATOS). */
 @Injectable({ providedIn: 'root' })
@@ -12,24 +16,28 @@ export class MigracionApi {
   private readonly http = inject(HttpClient);
   private readonly base = environment.apiBase;
 
-  /** `POST /migraciones` → `migrarRegistrosLegados(idSesion)` (simulación); 201. */
-  simular(): Observable<ResultadoMigracionDTO> {
-    return this.http.post<ResultadoMigracionDTO>(`${this.base}/migraciones`, {});
+  /** `POST /migraciones/simulacion` → `simularMigracion(idSesion)`; 201. */
+  simularMigracion(): Observable<ResultadoSimulacion> {
+    return this.http.post<ResultadoSimulacion>(`${this.base}/migraciones/simulacion`, {});
   }
 
-  /** `POST /migraciones/{id}/confirmacion` → `confirmarMigracion`; `EJECUTADA` o `REVERTIDA`. */
-  confirmar(id: number): Observable<{ estado: EstadoMigracion }> {
-    return this.http.post<{ estado: EstadoMigracion }>(
-      `${this.base}/migraciones/${id}/confirmacion`,
-      {},
-    );
+  /** `GET /migraciones/{id}/log` → `generarLogSimulacion`. */
+  generarLogSimulacion(id: number): Observable<LogSimulacion> {
+    return this.http.get<LogSimulacion>(`${this.base}/migraciones/${id}/log`);
   }
 
-  /** `POST /migraciones/{id}/cancelacion` → `cancelarMigracion`; `CANCELADA`. */
-  cancelar(id: number): Observable<{ estado: EstadoMigracion }> {
-    return this.http.post<{ estado: EstadoMigracion }>(
-      `${this.base}/migraciones/${id}/cancelacion`,
-      {},
-    );
+  /** `POST /migraciones/{id}/ejecucion` → `ejecutarMigracion` (`EJECUTADA` o `REVERTIDA`). */
+  ejecutarMigracion(id: number): Observable<ResultadoMigracion> {
+    return this.http.post<ResultadoMigracion>(`${this.base}/migraciones/${id}/ejecucion`, {});
+  }
+
+  /** `GET /migraciones/{id}/reporte` → `generarReporteFinal`. */
+  generarReporteFinal(id: number): Observable<ReporteMigracion> {
+    return this.http.get<ReporteMigracion>(`${this.base}/migraciones/${id}/reporte`);
+  }
+
+  /** `POST /migraciones/{id}/cancelacion` → `cancelarMigracion`. */
+  cancelarMigracion(id: number): Observable<ResultadoOperacion> {
+    return this.http.post<ResultadoOperacion>(`${this.base}/migraciones/${id}/cancelacion`, {});
   }
 }

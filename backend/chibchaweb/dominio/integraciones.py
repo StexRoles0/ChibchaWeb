@@ -41,7 +41,7 @@ class IdentidadExterna:
         return self._correo_verificado
 
     def puede_prellenar_registro(self) -> bool:
-        """El correo verificado es la condición para bloquear nombre y correo en el registro."""
+        """El correo verificado es la condición para bloquear nombre y correo en el registro (RN-06)."""
         return self._correo_verificado
 
     def __repr__(self) -> str:
@@ -76,17 +76,24 @@ class RegistradorDominio(ABC):
     """Envía solicitudes de dominio a un registrador externo."""
 
     @abstractmethod
-    def enviar(self, documento: str) -> None:
-        """Envía el documento; lanza una excepción ante falla de red."""
+    def enviar(self, documento: str) -> bool:
+        """Envía el documento al registrador externo; ``False`` ante falla de red o tiempo de espera."""
 
 
 class FuenteLegada(ABC):
     """Lee los registros del sistema legado.
 
-    Cada registro es una línea ``"<TIPO>|<campos CSV>"`` con TIPO en CLIENTE, HOSTING o PAGO
-    (formato anotado en pendientes-modelo.md, P-12).
+    Cada registro es una línea ``"<TIPO>|<campos CSV>"`` con TIPO en CLIENTE, HOSTING o PAGO.
     """
 
     @abstractmethod
     def leer_registros(self) -> list[str]:
         """Lee los registros crudos del sistema legado."""
+
+
+class Notificador(ABC):
+    """Envía notificaciones (suspensión de servicio, liquidación atascada) a un servicio externo de mensajería."""
+
+    @abstractmethod
+    def notificar(self, destinatario: str, asunto: str, mensaje: str) -> bool:
+        """Envía un mensaje al destinatario; ``False`` si no se pudo entregar."""

@@ -1,4 +1,4 @@
-"""MapeadorCatalogo: lectura de los catálogos de schema.sql y seed_dev.sql."""
+"""MapeadorCatalogo (no usa la plantilla): lectura de los catálogos de schema.sql y seed_dev.sql."""
 
 from decimal import Decimal
 
@@ -24,14 +24,19 @@ def test_paquetes_y_planes(catalogo):
     ]
     assert catalogo.buscar_plan(planes[2].id).nombre == "Semestral"
     oro, semestral = catalogo.buscar_paquete(paquetes[1].id), catalogo.buscar_plan(planes[2].id)
-    assert oro.calcular_monto(semestral) == Decimal("54.00")  # RN-01
+    assert oro.calcular_monto(semestral) == Decimal("54.00")  # RN-16
     for consulta in (catalogo.buscar_paquete, catalogo.buscar_plan, catalogo.buscar_rol):
         with pytest.raises(NoEncontradoError):
             consulta(999999)
 
 
 def test_franquicias(catalogo):
-    assert [f.nombre for f in catalogo.listar_franquicias()] == ["VISA", "MASTERCARD", "DINERS"]
+    assert [catalogo.buscar_franquicia(n).nombre for n in ("VISA", "MASTERCARD", "DINERS")] == [
+        "VISA",
+        "MASTERCARD",
+        "DINERS",
+    ]
+    assert not hasattr(catalogo, "listar_franquicias")  # el modelo no la tiene
     visa = catalogo.buscar_franquicia("visa")
     assert visa.id and visa.reconoce_numero("4242424242424242") and not visa.reconoce_numero("5555555555554444")
     with pytest.raises(NoEncontradoError):
@@ -43,6 +48,8 @@ def test_roles_con_operaciones(catalogo):
     assert [r.nombre for r in roles] == ["Gestión", "Soporte", "Administrador"]
     soporte = next(r for r in roles if r.nombre == "Soporte")
     assert set(soporte.operaciones) == {"ATENDER_TICKETS", "REGISTRAR_TICKET"}
+    admin_ops = next(r for r in roles if r.nombre == "Administrador")
+    assert admin_ops.permite("CONSULTAR_REGISTROS")  # los CON los usa el Administrador (M-12)
     admin = catalogo.buscar_rol(next(r.id for r in roles if r.nombre == "Administrador"))
     assert (
         admin.permite("MIGRAR_DATOS")
