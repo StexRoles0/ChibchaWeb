@@ -17,9 +17,13 @@ interface SolicitudSim {
   idCliente: number;
   nombre: string;
   extension: string;
-  /** `REGISTRADA` al registrar (D-19); el envío la deja `ENVIADA` o `PENDIENTE_REENVIO` (RN-23). */
+  /** Estado que dejó el envío previo (D-27, RN-23); `REGISTRADA` si no hubo envío. */
   estado: 'REGISTRADA' | 'ENVIADA' | 'PENDIENTE_REENVIO';
 }
+
+/** Resultado del último envío por cliente y dominio (lo que "recuerda" el servicio, D-27). */
+const enviosRecordados = new Map<string, SolicitudSim['estado']>();
+const envios = () => enviosRecordados;
 
 const solicitudes = (): SolicitudSim[] => leer('dominios.v2', []);
 
@@ -59,45 +63,13 @@ export const dominiosSimulado: ManejadorSim = (p) => {
     return { estado: 200, cuerpo: validacionDe(errores(d)) };
   }
 
-  // D-19: primero se registra (REGISTRADA) y después se genera y envía el XML.
-  if (clave === 'POST /dominios/solicitudes') {
-    if (errores(d).length) {
-      return { estado: 201, cuerpo: operacionFallida('La solicitud de dominio no es válida.') };
-    }
-    if (fallaForzada() === 'contingencia') {
-      agregarRespaldo();
-      return { estado: 202, cuerpo: operacionEnContingencia() };
-    }
-    const lista = solicitudes();
-    const nueva: SolicitudSim = {
-      id: Math.max(0, ...lista.map((s) => s.id)) + 1,
-      idCliente,
-      nombre,
-      extension,
-      estado: 'REGISTRADA',
-    };
-    guardar('dominios.v2', [...lista, nueva]);
-    return {
-      estado: 201,
-      cuerpo: operacionOk(`La solicitud de ${nombre}${extension} quedó registrada.`, nueva.id),
-    };
-  }
-
   if (clave === 'POST /dominios/solicitudes/envio') {
-    const lista = solicitudes();
-    const s = [...lista]
-      .reverse()
-      .find((x) => x.idCliente === idCliente && x.nombre === nombre && x.extension === extension);
+    if (errores(d).length) {
+      return { estado: 200, cuerpo: { solicitud: { idCliente, nombre, extension }, exito: false, causa: 'La solicitud de dominio no es válida.', xmlGenerado: '' } };
+    }
     // D-06: el registrador simulado rechaza los dominios que contienen "rechazo".
     const rechazado = nombre.includes('rechazo');
-    if (s) {
-      guardar(
-        'dominios.v2',
-        lista.map((x) =>
-          x.id === s.id ? { ...x, estado: rechazado ? 'PENDIENTE_REENVIO' : 'ENVIADA' } : x,
-        ),
-      );
-    }
+    envios().set(`${idCliente}|${nombre}${extension}`, rechazado ? 'PENDIENTE_REENVIO' : 'ENVIADA');
     const solicitud = { idCliente, nombre, extension } as DatosSolicitudDominio;
     const r: ResultadoEnvio = {
       solicitud,
@@ -106,6 +78,32 @@ export const dominiosSimulado: ManejadorSim = (p) => {
       xmlGenerado: `<?xml version="1.0" encoding="UTF-8"?><solicitudDominio><dominio><nombre>${nombre}</nombre><extension>${extension}</extension></dominio></solicitudDominio>`,
     };
     return { estado: 200, cuerpo: r };
+  }
+
+  // D-27: el registro usa el resultado del envío anterior.
+  if (clave === 'POST /dominios/solicitudes') {
+    if (errores(d).length) {
+      return { estado: 201, cuerpo: operacionFallida('La solicitud de dominio no es válida.') };
+    }
+    if (fallaForzada() === 'contingencia') {
+      agregarRespaldo();
+      return { estado: 202, cuerpo: operacionEnContingencia() };
+    }
+    const llave = `${idCliente}|${nombre}${extension}`;
+    const lista = solicitudes();
+    const nueva: SolicitudSim = {
+      id: Math.max(0, ...lista.map((s) => s.id)) + 1,
+      idCliente,
+      nombre,
+      extension,
+      estado: envios().get(llave) ?? 'REGISTRADA',
+    };
+    guardar('dominios.v2', [...lista, nueva]);
+    envios().delete(llave);
+    return {
+      estado: 201,
+      cuerpo: operacionOk(`La solicitud de ${nombre}${extension} quedó registrada.`, nueva.id),
+    };
   }
   return undefined;
 };

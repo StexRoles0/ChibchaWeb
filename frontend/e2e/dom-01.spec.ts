@@ -11,7 +11,7 @@ async function solicitar(page: import('@playwright/test').Page, nombre: string, 
 }
 
 test.describe('CU-DOM-01 Registrar solicitud de dominio', () => {
-  test('FP: M-09 valida, registra la solicitud (REGISTRADA) y la envía; queda ENVIADA, sin tabla de historial (D-18)', async ({ page }) => {
+  test('FP: M-09 valida, envía el XML y registra la solicitud; queda ENVIADA, sin tabla de historial (D-18)', async ({ page }) => {
     const u = unico();
     const d = await registrarCliente(page);
     await menu(page).getByRole('link', { name: 'Dominios' }).click();

@@ -40,7 +40,7 @@ function preparar(usuario: 'cliente' | 'soporte' | 'admin' | 'gestion') {
   TestBed.inject(HttpClient);
 }
 
-describe('modo simulado · dominios (CU-DOM-01/02, D-19: registrar y luego enviar)', () => {
+describe('modo simulado · dominios (CU-DOM-01/02, D-27: enviar y luego registrar)', () => {
   let api: DominiosApi;
   beforeEach(() => {
     preparar('cliente');
@@ -59,7 +59,7 @@ describe('modo simulado · dominios (CU-DOM-01/02, D-19: registrar y luego envia
     expect(await e('cafe', '.xyz')).toEqual(['extension']);
   });
 
-  it('registrar deja la solicitud REGISTRADA (201) y luego el envío dice si llegó al registrador', async () => {
+  it('el envío dice si llegó al registrador y luego registrar responde 201', async () => {
     const r = await w(api.registrarSolicitudDominio({ nombre: 'cafenuevo', extension: '.co' }));
     expect(r).toMatchObject({ exito: true, enContingencia: false });
     expect(r.idGenerado).toBeGreaterThan(0);

@@ -154,12 +154,24 @@ def tarjeta_de(datos: DatosPago, franquicia: Franquicia, id: int | None = None) 
     return TarjetaCredito(datos.numero_tarjeta, datos.vencimiento, franquicia, datos.codigo_seguridad, id)  # type: ignore[arg-type]
 
 
-def errores_de_pago(datos: DatosPago, catalogo: RepositorioCatalogo, validador: ValidadorMedioPago) -> list[str]:
-    """Dirección de facturación y tarjeta, incluida la verificación externa (RN-08, RN-09)."""
+_SIN_RESOLVER: Any = object()
+
+
+def errores_de_pago(
+    datos: DatosPago,
+    catalogo: RepositorioCatalogo,
+    validador: ValidadorMedioPago,
+    franquicia: Franquicia | None = _SIN_RESOLVER,
+) -> list[str]:
+    """Dirección de facturación y tarjeta, incluida la verificación externa (RN-08, RN-09).
+
+    Si quien llama ya buscó la franquicia en el catálogo (D-27), la pasa para no leerla otra vez.
+    """
     errores = errores_de_direccion(
         "Facturacion", datos.linea_facturacion, datos.ciudad_facturacion, datos.codigo_postal_facturacion
     )
-    franquicia = buscar_franquicia(catalogo, datos.franquicia)
+    if franquicia is _SIN_RESOLVER:
+        franquicia = buscar_franquicia(catalogo, datos.franquicia)
     if franquicia is None:
         errores.append("franquicia: La franquicia debe ser VISA, MASTERCARD o DINERS")
     elif not franquicia.reconoce_numero(datos.numero_tarjeta):

@@ -3,6 +3,7 @@
 from datetime import date
 
 from chibchaweb.adaptadores.simulados import FuenteLegadaSimulada
+from chibchaweb.dominio.errores import ContingenciaActivaError
 from chibchaweb.dominio.hospedaje import EstadoSuscripcion
 from chibchaweb.dominio.soporte import EstadoTicket
 from chibchaweb.servicio.dto import (
@@ -83,6 +84,15 @@ def test_empleados_crear_modificar_y_baja(mundo):
     assert not mundo.empleados.modificar_empleado(r.id_generado, cambios).exito  # inactivo
 
 
+def test_empleados_crear_lee_el_cargo_una_sola_vez(mundo):
+    """D-27: la escritura no repite lecturas que ya hizo la validación."""
+    lecturas = []
+    original = mundo.catalogo.buscar_rol
+    mundo.catalogo.buscar_rol = lambda id: lecturas.append(id) or original(id)
+    assert mundo.empleados.crear_empleado(DatosEmpleado("Ana Ruiz", "A1", "ana@chibchaweb.co", "3001112233", 2)).exito
+    assert lecturas == [2]
+
+
 def test_empleados_correo_repetido_es_exito_false(mundo):
     datos = DatosEmpleado("Ana Ruiz", "A1", "ana@chibchaweb.co", "3001112233", 2)
     assert mundo.empleados.crear_empleado(datos).exito
@@ -128,25 +138,53 @@ def test_facturacion_cuarto_fallo_suspende_y_avisa(mundo):
 
 
 # --- ServicioDominios (CU-DOM-01, CU-DOM-02) ---------------------------------------------------------
-def test_dominios_registrar_y_luego_enviar(mundo):
+def test_dominios_enviar_y_luego_registrar_queda_enviada(mundo):
     c = mundo.cliente()
     datos = DatosSolicitudDominio(c.id, "TiendaLaura", ".co")
     assert mundo.dominios.validar_solicitud(datos).valido
-    r = mundo.dominios.registrar_solicitud_dominio(datos)
-    assert r.exito and mundo.solicitudes.objetos[r.id_generado].estado.value == "REGISTRADA"
     envio = mundo.dominios.generar_y_enviar_solicitud_xml(datos)
     assert envio.exito and "<nombre>tiendalaura</nombre>" in envio.xml_generado
-    assert mundo.solicitudes.objetos[r.id_generado].estado.value == "ENVIADA"
+    assert not mundo.solicitudes.objetos  # enviar no escribe
+    r = mundo.dominios.registrar_solicitud_dominio(datos)
+    guardada = mundo.solicitudes.objetos[r.id_generado]
+    assert r.exito and guardada.estado.value == "ENVIADA" and guardada.fecha_envio is not None
 
 
-def test_dominios_registrador_caido_deja_pendiente_de_reenvio(mundo):
+def test_dominios_registrador_caido_registra_pendiente_de_reenvio(mundo):
     c = mundo.cliente()
     datos = DatosSolicitudDominio(c.id, "caida", ".com")
-    id_solicitud = mundo.dominios.registrar_solicitud_dominio(datos).id_generado
     envio = mundo.dominios.generar_y_enviar_solicitud_xml(datos)
     assert not envio.exito and envio.causa
-    assert mundo.solicitudes.objetos[id_solicitud].estado.value == "PENDIENTE_REENVIO"
+    r = mundo.dominios.registrar_solicitud_dominio(datos)
+    assert mundo.solicitudes.objetos[r.id_generado].estado.value == "PENDIENTE_REENVIO"
     assert not mundo.dominios.validar_solicitud(DatosSolicitudDominio(c.id, "-malo-", ".xyz")).valido
+
+
+def test_dominios_registrar_sin_envio_previo_queda_registrada_y_el_resultado_se_consume(mundo):
+    c = mundo.cliente()
+    datos = DatosSolicitudDominio(c.id, "sinenvio", ".org")
+    r = mundo.dominios.registrar_solicitud_dominio(datos)
+    assert mundo.solicitudes.objetos[r.id_generado].estado.value == "REGISTRADA"
+    mundo.dominios.generar_y_enviar_solicitud_xml(datos)
+    mundo.dominios.registrar_solicitud_dominio(datos)
+    assert mundo.dominios.registrar_solicitud_dominio(datos).exito  # el resultado ya se consumió: REGISTRADA
+    assert [s.estado.value for s in mundo.solicitudes.objetos.values()].count("ENVIADA") == 1
+
+
+def test_dominios_registrar_es_una_sola_escritura_y_en_contingencia_si_falla(mundo):
+    c = mundo.cliente()
+    datos = DatosSolicitudDominio(c.id, "tiendaz", ".net")
+    mundo.dominios.generar_y_enviar_solicitud_xml(datos)
+    escrituras = []
+
+    def insertar(objeto):
+        escrituras.append(objeto)
+        raise ContingenciaActivaError("BD caída")
+
+    mundo.solicitudes.insertar = insertar
+    mundo.solicitudes.actualizar = lambda objeto: escrituras.append(objeto)
+    r = mundo.dominios.registrar_solicitud_dominio(datos)
+    assert r.exito and r.en_contingencia and len(escrituras) == 1
 
 
 # --- ServicioComisiones (CU-COM-01, CU-COM-02) ---------------------------------------------------------

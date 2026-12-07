@@ -68,7 +68,7 @@ describe('M-09 Dominios', () => {
     expect(el(f).textContent).not.toContain('tiene un formato válido');
   });
 
-  it('flujo: validar → registrar → enviar; con envío exitoso queda enviada al registrador', async () => {
+  it('flujo: validar → enviar → registrar; con envío exitoso queda enviada al registrador', async () => {
     const orden: string[] = [];
     const f = await montar({
       validarSolicitud: () => {
@@ -87,7 +87,7 @@ describe('M-09 Dominios', () => {
     escribir(el(f).querySelector<HTMLInputElement>('#nombre')!, 'cafe');
     escribir(el(f).querySelector<HTMLSelectElement>('#extension')!, '.co');
     await enviar(f);
-    expect(orden).toEqual(['validar', 'registrar', 'enviar']);
+    expect(orden).toEqual(['validar', 'enviar', 'registrar']);
     expect(el(f).querySelector('.aviso.exito')?.textContent).toContain('cafe.co');
     expect(el(f).querySelector('.aviso.exito')?.textContent).toContain('Enviada al registrador');
     expect(el(f).querySelector<HTMLInputElement>('#nombre')!.value).toBe('');
@@ -119,22 +119,19 @@ describe('M-09 Dominios', () => {
     expect(registrar).not.toHaveBeenCalled();
   });
 
-  it('exito=false del registro muestra el mensaje y no envía el XML', async () => {
-    const enviarXml = vi.fn();
+  it('exito=false del registro muestra el mensaje (el envío ya ocurrió)', async () => {
     const f = await montar({
       validarSolicitud: valida,
       registrarSolicitudDominio: () =>
         registrada({ exito: false, mensaje: 'Ya solicitaste ese dominio.' }),
-      generarYEnviarSolicitudXML: enviarXml,
+      generarYEnviarSolicitudXML: () => envio(true),
     });
     escribir(el(f).querySelector<HTMLInputElement>('#nombre')!, 'cafe');
     await enviar(f);
     expect(el(f).querySelector('.aviso.error')?.textContent).toContain('Ya solicitaste');
-    expect(enviarXml).not.toHaveBeenCalled();
   });
 
-  it('enContingencia: avisa que la solicitud se recibió y no envía el XML', async () => {
-    const enviarXml = vi.fn();
+  it('enContingencia: avisa que la solicitud se recibió, sin tratarlo como error', async () => {
     const f = await montar({
       validarSolicitud: valida,
       registrarSolicitudDominio: () =>
@@ -142,12 +139,12 @@ describe('M-09 Dominios', () => {
           enContingencia: true,
           mensaje: 'Solicitud recibida; se confirmará en breve.',
         }),
-      generarYEnviarSolicitudXML: enviarXml,
+      generarYEnviarSolicitudXML: () => envio(true),
     });
     escribir(el(f).querySelector<HTMLInputElement>('#nombre')!, 'cafe');
     await enviar(f);
     expect(el(f).querySelector('.aviso.contingencia')?.textContent).toContain('Solicitud recibida');
-    expect(enviarXml).not.toHaveBeenCalled();
+    expect(el(f).querySelector('.aviso.error')).toBeNull();
   });
 
   it('un error HTTP se muestra arriba del formulario', async () => {

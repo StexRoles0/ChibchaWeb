@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import threading
+from dataclasses import dataclass
+
 from chibchaweb.dominio.cuentas import Franquicia, Rol
 from chibchaweb.dominio.errores import NoEncontradoError
 from chibchaweb.dominio.hospedaje import PaqueteHosting, PlanPago
@@ -20,47 +23,79 @@ from chibchaweb.persistencia.modelos_orm import (
 
 @traducir_fallas_de_lectura
 class MapeadorCatalogo(RepositorioCatalogo):
-    """Solo lectura; no hereda de ``Mapeador<T>`` (el modelo no lo indica)."""
+    """Solo lectura; no hereda de ``Mapeador<T>`` (el modelo no lo indica).
+
+    Carga perezosa, una sola vez, de todo el catálogo (D-27): después de la primera lectura exitosa no vuelve a
+    consultar la BD. Si nunca se cargó y la BD está caída, el error es el de siempre (503).
+    """
+
+    def __init__(self):
+        self._cerrojo = threading.Lock()
+        self._datos: _Catalogo | None = None
+
+    def _catalogo(self) -> _Catalogo:
+        with self._cerrojo:
+            if self._datos is None:
+                cargador = Cargador()
+                self._datos = _Catalogo(
+                    paquetes=[cargador.paquete(f) for f in PaqueteHostingOrm.objects.order_by("id")],
+                    planes=[cargador.plan(f) for f in PlanPagoOrm.objects.order_by("id")],
+                    franquicias=[cargador.franquicia(f) for f in FranquiciaOrm.objects.order_by("id")],
+                    roles=[
+                        cargador.rol_de_fila(f) for f in RolOrm.objects.prefetch_related("operaciones").order_by("id")
+                    ],
+                    niveles=[cargador.nivel(f) for f in NivelServicioOrm.objects.order_by("orden")],
+                )
+            return self._datos
 
     def listar_paquetes(self) -> list[PaqueteHosting]:
-        cargador = Cargador()
-        return [cargador.paquete(f) for f in PaqueteHostingOrm.objects.order_by("id")]
+        return list(self._catalogo().paquetes)
 
     def buscar_paquete(self, id: int) -> PaqueteHosting:
-        fila = PaqueteHostingOrm.objects.filter(id=id).first()
-        if fila is None:
+        encontrado = next((p for p in self._catalogo().paquetes if p.id == id), None)
+        if encontrado is None:
             raise NoEncontradoError(f"No existe el paquete {id}")
-        return Cargador().paquete(fila)
+        return encontrado
 
     def listar_planes(self) -> list[PlanPago]:
-        cargador = Cargador()
-        return [cargador.plan(f) for f in PlanPagoOrm.objects.order_by("id")]
+        return list(self._catalogo().planes)
 
     def buscar_plan(self, id: int) -> PlanPago:
-        fila = PlanPagoOrm.objects.filter(id=id).first()
-        if fila is None:
+        encontrado = next((p for p in self._catalogo().planes if p.id == id), None)
+        if encontrado is None:
             raise NoEncontradoError(f"No existe el plan {id}")
-        return Cargador().plan(fila)
+        return encontrado
 
     def buscar_franquicia(self, nombre: str) -> Franquicia:
-        fila = FranquiciaOrm.objects.filter(nombre=(nombre or "").strip().upper()).first()
-        if fila is None:
+        buscado = (nombre or "").strip().upper()
+        encontrada = next((f for f in self._catalogo().franquicias if f.nombre == buscado), None)
+        if encontrada is None:
             raise NoEncontradoError(f"No existe la franquicia {nombre}")
-        return Cargador().franquicia(fila)
+        return encontrada
 
     def buscar_rol(self, id: int) -> Rol:
-        return Cargador().rol(id)
+        encontrado = next((r for r in self._catalogo().roles if r.id == id), None)
+        if encontrado is None:
+            raise NoEncontradoError(f"No existe el rol {id}")
+        return encontrado
 
     def buscar_nivel_inicial(self) -> NivelServicio:
-        fila = NivelServicioOrm.objects.filter(orden=1).first()
-        if fila is None:
+        encontrado = next((n for n in self._catalogo().niveles if n.orden == 1), None)
+        if encontrado is None:
             raise NoEncontradoError("No existe el nivel de servicio de orden 1")
-        return Cargador().nivel(fila)
+        return encontrado
 
     def buscar_nivel_siguiente(self, actual: NivelServicio) -> NivelServicio | None:
-        fila = NivelServicioOrm.objects.filter(orden__gt=actual.orden).order_by("orden").first()
-        return Cargador().nivel(fila) if fila is not None else None
+        return next((n for n in self._catalogo().niveles if n.orden > actual.orden), None)
 
     def listar_roles(self) -> list[Rol]:
-        cargador = Cargador()
-        return [cargador.rol_de_fila(f) for f in RolOrm.objects.prefetch_related("operaciones").order_by("id")]
+        return list(self._catalogo().roles)
+
+
+@dataclass
+class _Catalogo:
+    paquetes: list[PaqueteHosting]
+    planes: list[PlanPago]
+    franquicias: list[Franquicia]
+    roles: list[Rol]
+    niveles: list[NivelServicio]

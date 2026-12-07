@@ -27,8 +27,9 @@ interface ResultadoSolicitud {
 }
 
 /**
- * M-09 · Dominios (CU-DOM-01 y CU-DOM-02). `validacion` → `POST /dominios/solicitudes` (queda
- * `REGISTRADA`, D-19) → `POST /dominios/solicitudes/envio` (`ENVIADA` o `PENDIENTE_REENVIO`).
+ * M-09 · Dominios (CU-DOM-01 y CU-DOM-02). `validacion` → `POST /dominios/solicitudes/envio`
+ * (`ENVIADA` o `PENDIENTE_REENVIO`) → `POST /dominios/solicitudes` (registra con ese estado; 201 o
+ * 202 en contingencia, D-27).
  * Sin tabla de solicitudes enviadas (P-01 → D-18).
  */
 @Component({
@@ -194,6 +195,8 @@ export class Dominios {
         this.errorGeneral.set(e[ERROR_GENERAL] ?? null);
         return;
       }
+      // D-27: el envío va primero; el servicio recuerda su resultado y el registro lo usa.
+      const envio = await firstValueFrom(this.api.generarYEnviarSolicitudXML(solicitud));
       const registro = await firstValueFrom(this.api.registrarSolicitudDominio(solicitud));
       if (!registro.exito) {
         this.errorGeneral.set(registro.mensaje);
@@ -203,7 +206,6 @@ export class Dominios {
         this.resultado.set({ dominio, estado: 'RECIBIDA', mensaje: registro.mensaje });
         return;
       }
-      const envio = await firstValueFrom(this.api.generarYEnviarSolicitudXML(solicitud));
       // Vaciar el nombre limpia el resultado anterior; el nuevo se fija después.
       this.form.controls.nombre.reset('');
       this.resultado.set({

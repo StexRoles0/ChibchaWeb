@@ -1,8 +1,9 @@
-"""Dominios (DOM): validación, registro y envío de la solicitud de dominio (D-19: registrar y luego enviar)."""
+"""Dominios (DOM): validar, enviar el XML y registrar la solicitud (orden del DA, D-27)."""
 
 from __future__ import annotations
 
 import threading
+import time
 
 from chibchaweb.dominio.cuentas import Cliente
 from chibchaweb.dominio.dominios_web import ConstructorSolicitud, SolicitudDominio
@@ -18,6 +19,8 @@ from chibchaweb.servicio.dto import (
 from chibchaweb.servicio.implementaciones._comun import en_contingencia, exito, fallo, validacion
 from chibchaweb.servicio.interfaces import ServicioDominios
 
+_VIGENCIA_ENVIO_S = 15 * 60  # el resultado del envío se descarta si no se registra en 15 minutos
+
 
 class ServicioDominiosImpl(ServicioDominios):
     def __init__(
@@ -31,6 +34,8 @@ class ServicioDominiosImpl(ServicioDominios):
         self._registrador = registrador
         self._solicitudes = solicitudes
         self._usuarios = usuarios
+        self._cerrojo_envios = threading.Lock()
+        self._envios: dict[tuple[int, str], tuple[SolicitudDominio, float]] = {}  # resultado del último envío
         self._candado = threading.Lock()  # el constructor guarda estado: un documento a la vez
 
     def validar_solicitud(self, solicitud: DatosSolicitudDominio) -> ResultadoValidacion:
@@ -43,10 +48,28 @@ class ServicioDominiosImpl(ServicioDominios):
             errores.append("extension: La extensión debe ser .com, .co, .net o .org")
         return validacion(errores)
 
+    def generar_y_enviar_solicitud_xml(self, datos_solicitud: DatosSolicitudDominio) -> ResultadoEnvio:
+        """CU-DOM-02 (RN-22, RN-23). Arma la solicitud en memoria (no busca solicitudes en la BD), genera el XML con
+        el Builder y lo envía; queda ``ENVIADA`` o ``PENDIENTE_REENVIO``. El servicio recuerda el resultado por
+        ``(id_cliente, dominio)`` para ``registrar_solicitud_dominio`` (D-27)."""
+        solicitud = SolicitudDominio(
+            datos_solicitud.nombre, datos_solicitud.extension, self._cliente(datos_solicitud.id_cliente)
+        )
+        if not solicitud.es_valida():
+            return ResultadoEnvio(datos_solicitud, False, "", "El nombre o la extensión del dominio no son válidos")
+        with self._candado:
+            documento = solicitud.generar_documento(self._constructor)
+        enviado = solicitud.enviar(self._registrador, documento)
+        self._recordar(datos_solicitud.id_cliente, solicitud)
+        causa = None if enviado else "El registrador no respondió; la solicitud quedó pendiente de reenvío"
+        return ResultadoEnvio(datos_solicitud, enviado, documento, causa)
+
     def registrar_solicitud_dominio(self, solicitud: DatosSolicitudDominio) -> ResultadoOperacion:
-        """CU-DOM-01. Guarda la solicitud en ``REGISTRADA``; el envío es un paso posterior (D-19)."""
-        cliente = self._cliente(solicitud.id_cliente)
-        nueva = SolicitudDominio(solicitud.nombre, solicitud.extension, cliente)
+        """CU-DOM-01. Guarda la solicitud con una sola escritura, con el estado que dejó el envío (``ENVIADA`` o
+        ``PENDIENTE_REENVIO``) o ``REGISTRADA`` si no hubo envío previo (D-27)."""
+        nueva = self._consumir(solicitud.id_cliente, solicitud)
+        if nueva is None:
+            nueva = SolicitudDominio(solicitud.nombre, solicitud.extension, self._cliente(solicitud.id_cliente))
         if not nueva.es_valida():
             return fallo("El nombre o la extensión del dominio no son válidos")
         try:
@@ -56,31 +79,23 @@ class ServicioDominiosImpl(ServicioDominios):
         except DuplicadoError as error:
             return fallo(f"{error.campo}: {error.mensaje}")
 
-    def generar_y_enviar_solicitud_xml(self, datos_solicitud: DatosSolicitudDominio) -> ResultadoEnvio:
-        """CU-DOM-02 (RN-22, RN-23). Busca la solicitud registrada, arma el XML con el Builder y lo envía; queda
-        ``ENVIADA`` o ``PENDIENTE_REENVIO``."""
-        dominio = f"{datos_solicitud.nombre.strip().lower()}{datos_solicitud.extension.strip().lower()}"
-        solicitud = next(
-            (
-                s
-                for s in sorted(
-                    self._solicitudes.buscar_por_solicitante(datos_solicitud.id_cliente), key=lambda s: s.id or 0
-                )
-                if s.dominio_completo() == dominio and s.requiere_envio()
-            ),
-            None,
-        )
-        if solicitud is None:
-            return ResultadoEnvio(datos_solicitud, False, "", "No hay una solicitud registrada pendiente de envío")
-        with self._candado:
-            documento = solicitud.generar_documento(self._constructor)
-        enviado = solicitud.enviar(self._registrador, documento)
-        causa = None if enviado else "El registrador no respondió; la solicitud quedó pendiente de reenvío"
-        try:
-            self._solicitudes.actualizar(solicitud)
-        except ContingenciaActivaError:
-            causa = causa or "El estado de la solicitud quedó respaldado y se confirmará al restablecerse el servicio"
-        return ResultadoEnvio(datos_solicitud, enviado, documento, causa)
+    # --- resultado del envío recordado ------------------------------------------------------------
+    @staticmethod
+    def _clave(id_cliente: int, datos: DatosSolicitudDominio) -> tuple[int, str]:
+        return id_cliente, f"{datos.nombre.strip().lower()}{datos.extension.strip().lower()}"
+
+    def _recordar(self, id_cliente: int, solicitud: SolicitudDominio) -> None:
+        ahora = time.monotonic()
+        with self._cerrojo_envios:
+            self._envios = {k: v for k, v in self._envios.items() if v[1] > ahora}  # descarta los vencidos
+            self._envios[(id_cliente, solicitud.dominio_completo())] = (solicitud, ahora + _VIGENCIA_ENVIO_S)
+
+    def _consumir(self, id_cliente: int, datos: DatosSolicitudDominio) -> SolicitudDominio | None:
+        with self._cerrojo_envios:
+            recordado = self._envios.pop(self._clave(id_cliente, datos), None)
+        if recordado is None or recordado[1] <= time.monotonic():
+            return None
+        return recordado[0]
 
     def _cliente(self, id_cliente: int) -> Cliente:
         usuario = self._usuarios.buscar_por_id(id_cliente)

@@ -33,19 +33,26 @@ def transaccional(funcion):
 
     Con la BD caída (RT04, D-30) cerrar la transacción también falla y esa ``OperationalError`` taparía la excepción
     que de verdad importa; si el cierre falla por la conexión se vuelve a lanzar la excepción original de la vista.
+
+    Si la BD ya estaba caída y ni siquiera se puede abrir la transacción (D-27), la vista se ejecuta sin ella: sus
+    lecturas salen de la memoria de la persistencia y la escritura queda respaldada por el mapeador (202).
     """
 
     @functools.wraps(funcion)
     def envoltura(*args, **kwargs):
         original: Exception | None = None
+        ejecutada = False
         try:
             with transaccion():
+                ejecutada = True
                 try:
                     return funcion(*args, **kwargs)
                 except Exception as exc:
                     original = exc
                     raise
         except (OperationalError, InterfaceError):
+            if not ejecutada:
+                return funcion(*args, **kwargs)  # no se pudo abrir la transacción: la BD está caída
             if original is None:
                 raise
             raise original from None

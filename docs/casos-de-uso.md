@@ -88,7 +88,7 @@ Actores: **Usuario** (abstracto: cualquier persona autenticada), **Cliente**, **
 ### CU-DOM-01 Registrar solicitud · CU-DOM-02 Generar y enviar XML
 - **FP (orden del DA-DOM-01):** M-09: nombre + extensión → `validarSolicitud` → `generarYEnviarSolicitudXML(datos)`: `generarDocumento(ConstructorXML())` → `enviar(registrador, documento)` → `ResultadoEnvio{exito, causa, xmlGenerado}` → `registrarSolicitudDominio(solicitud)` guarda la solicitud `ENVIADA` o `PENDIENTE_REENVIO` (RN-23). Mensaje: "registrada" o "quedó registrada y se reenviará".
 - **FA:** formato inválido → errores, no se guarda. Cancelar → nada. BD caída al registrar → contingencia.
-- **Hueco:** `registrarSolicitudDominio(DatosSolicitudDominio)` no recibe el resultado del envío. Ver `pendientes-modelo.md` P-03 antes de implementar.
+- **Resultado del envío (D-27, reemplaza D-19):** el servicio recuerda en memoria el resultado de `generarYEnviarSolicitudXML` y `registrarSolicitudDominio` lo usa para fijar el estado. La solicitud se guarda en una sola escritura; si la BD falla al escribir, queda en contingencia (202). El cliente sale del Identity Map (D-27 (3)): ningún paso lee la BD, así que con la BD caída desde antes la solicitud queda en contingencia (202).
 
 ### CU-COM-01 Calcular comisión · CU-COM-02 Generar cheque
 - **Disparo:** `python manage.py liquidar_comisiones [--fecha]`, diario a las 03:00.

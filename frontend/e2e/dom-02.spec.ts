@@ -3,7 +3,7 @@ import { registrarCliente } from './apoyo/acciones';
 import { sql, unico } from './apoyo/entorno';
 
 test.describe('CU-DOM-02 Generar y enviar solicitud XML', () => {
-  test('FP: registrar (REGISTRADA) y luego enviar el XML deja la solicitud ENVIADA con fecha de envío (D-19)', async ({ page }) => {
+  test('FP: enviar el XML y luego registrar deja la solicitud ENVIADA con fecha de envío (D-27)', async ({ page }) => {
     const u = unico();
     const d = await registrarCliente(page);
     await page.goto('/cliente/dominios');

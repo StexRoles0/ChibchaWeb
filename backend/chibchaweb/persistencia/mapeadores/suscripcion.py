@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import date
 from typing import Any
 
@@ -27,6 +28,7 @@ from chibchaweb.persistencia.mapeadores.base import (
     traducir_restauracion,
     traducir_unico,
 )
+from chibchaweb.persistencia.mapeadores.usuario import MapeadorUsuario
 from chibchaweb.persistencia.modelos_orm import ClienteOrm, PagoOrm, SitioWebOrm, SuscripcionOrm
 
 
@@ -38,6 +40,13 @@ class MapeadorSuscripcion(Mapeador[Suscripcion], RepositorioSuscripcion):
 
     def __init__(self, gestor: GestorContingencia):
         super().__init__("suscripcion", gestor)
+
+    def _escribir[R](self, operacion: str, objeto: Suscripcion, accion: Callable[[], R]) -> R:
+        """Las suscripciones forman parte del agregado ``Cliente``: al escribirlas se descarta su copia en memoria."""
+        try:
+            return super()._escribir(operacion, objeto, accion)
+        finally:
+            MapeadorUsuario.olvidar_usuario(objeto.titular.id)
 
     # --- Mapeador<Suscripcion> ------------------------------------------------------------------
     def insertar(self, objeto: Suscripcion) -> int:
@@ -107,6 +116,7 @@ class MapeadorSuscripcion(Mapeador[Suscripcion], RepositorioSuscripcion):
         escribir = self._escribir_insertar if datos["_operacion"] == "insertar" else self._escribir_actualizar
         with transaction.atomic():
             traducir_unico(lambda: escribir(datos))
+        MapeadorUsuario.olvidar_usuario(datos["id_titular"] if "id_titular" in datos else None)
 
     # --- consultas ------------------------------------------------------------------------------
     @staticmethod

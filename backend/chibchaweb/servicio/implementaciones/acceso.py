@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from chibchaweb.dominio.cuentas import Cliente, Direccion, Empleado
+from chibchaweb.dominio.cuentas import Cliente, Direccion, Empleado, Franquicia
 from chibchaweb.dominio.errores import (
     AutorizacionFallidaError,
     ContingenciaActivaError,
@@ -128,17 +128,24 @@ class ServicioAccesoImpl(ServicioAcceso):
     def registrarse(self, registro: DatosRegistro) -> ResultadoOperacion:
         """CU-AUTH-03. Crea direcciones, tarjeta, cliente, sitio y suscripción; asocia al distribuidor si el código
         es válido (RN-11); vincula la cuenta."""
-        errores = [*self.validar_registro(registro).errores, *self.validar_datos_pago(registro).errores]
+        errores = self.validar_registro(registro).errores
+        if registro.pago is None:
+            errores = [*errores, "pago: Los datos de pago son obligatorios"]
+        if errores:
+            return fallo(errores[0])
+        assert registro.pago is not None
+        franquicia = buscar_franquicia(self._catalogo, registro.pago.franquicia)  # una sola lectura (D-27)
+        errores = errores_de_pago(registro.pago, self._catalogo, self._validador, franquicia)
         if errores:
             return fallo(errores[0])
         try:
-            return self._crear(registro)
+            return self._crear(registro, franquicia)
         except ValidacionError as error:
             return fallo(f"{error.campo}: {error.mensaje}")
         except DuplicadoError as error:
             return fallo(f"{error.campo}: {error.mensaje}")
 
-    def _crear(self, registro: DatosRegistro) -> ResultadoOperacion:
+    def _crear(self, registro: DatosRegistro, franquicia: Franquicia | None) -> ResultadoOperacion:
         perfil, pago, cuenta = registro.perfil, registro.pago, registro.cuenta
         assert perfil is not None and pago is not None  # ya validados
         try:
@@ -147,7 +154,6 @@ class ServicioAccesoImpl(ServicioAcceso):
         except NoEncontradoError:
             return fallo("idPaquete: El paquete o el plan elegido no existe")
         identidad = IdentidadExterna(cuenta.identificador_externo, cuenta.nombre, cuenta.correo, True)
-        franquicia = buscar_franquicia(self._catalogo, pago.franquicia)
         cliente = Cliente(
             nombre=cuenta.nombre,
             correo=identidad.correo,
@@ -163,7 +169,8 @@ class ServicioAccesoImpl(ServicioAcceso):
         if not cliente.validar_datos_facturacion(self._validador):  # RN-08
             return fallo("Los datos de facturación no son válidos")
         sitio = SitioWeb(subdominio_de(perfil.sitio), plataforma_de(perfil.plataforma))  # type: ignore[arg-type]
-        distribuidor = self._usuarios.buscar_distribuidor_por_codigo(registro.codigo_distribuidor or "")
+        codigo = (registro.codigo_distribuidor or "").strip()
+        distribuidor = self._usuarios.buscar_distribuidor_por_codigo(codigo) if codigo else None  # sin código no se lee
         if distribuidor is not None and cliente.asociar_distribuidor(distribuidor):  # RN-11
             distribuidor.agregar_referido(cliente)
         suscripcion = Suscripcion(cliente, sitio, paquete, plan, hoy())  # RN-19

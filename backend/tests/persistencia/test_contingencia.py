@@ -80,7 +80,7 @@ def test_usuario_actualizar_respalda_y_restaura(usuarios, gestor, cliente):
     cliente.nombre = "Laura Nueva"
     with bd_caida(InterfaceError), pytest.raises(ContingenciaActivaError):
         usuarios.actualizar(cliente)
-    assert usuarios.buscar_por_id(cliente.id).nombre == "Laura Gómez"
+    assert usuarios.buscar_por_id(cliente.id).nombre == "Laura Nueva"  # el mapa en memoria ya refleja el cambio (D-27)
     assert sincronizar(gestor, Usuario=usuarios) == ["Usuario.actualizar"]
     assert usuarios.buscar_por_id(cliente.id).nombre == "Laura Nueva"
 

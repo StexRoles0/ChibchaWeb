@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import copy
+import threading
+import time
+import weakref
 from datetime import date
 from typing import Any
 
@@ -9,7 +13,7 @@ from django.db import transaction
 from django.db.models import Q
 
 from chibchaweb.dominio.cuentas import Cliente, Distribuidor, Empleado, TarjetaCredito, Usuario
-from chibchaweb.dominio.errores import NoEncontradoError, ValidacionError
+from chibchaweb.dominio.errores import ContingenciaActivaError, NoEncontradoError, ValidacionError
 from chibchaweb.dominio.repositorios import RepositorioUsuario
 from chibchaweb.dominio.respaldo import GestorContingencia
 from chibchaweb.persistencia.mapeadores._cargador import (
@@ -43,6 +47,7 @@ from chibchaweb.persistencia.modelos_orm import (
     UsuarioOrm,
 )
 
+_VIGENCIA_MAPA_S = 10 * 60
 _TIPOS = ((Cliente, "CLIENTE"), (Empleado, "EMPLEADO"), (Distribuidor, "DISTRIBUIDOR"))
 
 
@@ -54,6 +59,38 @@ class MapeadorUsuario(Mapeador[Usuario], RepositorioUsuario):
 
     def __init__(self, gestor: GestorContingencia):
         super().__init__("usuario", gestor)
+        # Identity Map privado (D-27): usuarios por id con su vencimiento. Se guardan y se entregan copias para que
+        # un cambio que no llegó a escribirse no ensucie el mapa. Vence a los 10 minutos (otro proceso, como el
+        # cobro programado, puede cambiar la BD) y se descarta si cambian las suscripciones del cliente.
+        self._mapa: dict[int, tuple[Usuario, float]] = {}
+        self._cerrojo_mapa = threading.Lock()
+        MapeadorUsuario._instancias.add(self)
+
+    _instancias: weakref.WeakSet[MapeadorUsuario] = weakref.WeakSet()
+
+    @staticmethod
+    def olvidar_usuario(id_usuario: int | None) -> None:
+        """Descarta al usuario del mapa de todos los mapeadores (lo usa ``MapeadorSuscripcion`` al escribir)."""
+        for mapeador in list(MapeadorUsuario._instancias):
+            with mapeador._cerrojo_mapa:
+                mapeador._mapa.pop(id_usuario, None)  # type: ignore[arg-type]
+
+    def _recordar(self, usuario: Usuario | None) -> Usuario | None:
+        if usuario is not None and usuario.id is not None:
+            copia = copy.deepcopy(usuario)
+            if isinstance(copia, Cliente) and isinstance(copia.medio_pago, TarjetaCredito):
+                copia.medio_pago._codigo_seguridad = None  # nunca se conserva (RN-10)
+            with self._cerrojo_mapa:
+                self._mapa[usuario.id] = (copia, time.monotonic() + _VIGENCIA_MAPA_S)
+        return usuario
+
+    def _recordado(self, id: int) -> Usuario | None:
+        with self._cerrojo_mapa:
+            entrada = self._mapa.get(id)
+            if entrada is not None and entrada[1] <= time.monotonic():
+                del self._mapa[id]
+                entrada = None
+        return copy.deepcopy(entrada[0]) if entrada is not None else None
 
     # --- Mapeador<Usuario> ----------------------------------------------------------------------
     def insertar(self, objeto: Usuario) -> int:
@@ -65,8 +102,13 @@ class MapeadorUsuario(Mapeador[Usuario], RepositorioUsuario):
             traducir_unico(lambda: self._escribir_insertar(datos))
             return datos["id"]
 
-        id = self._escribir("insertar", objeto, accion)
+        try:
+            id = self._escribir("insertar", objeto, accion)
+        except ContingenciaActivaError:
+            self._recordar(objeto)  # la escritura quedó respaldada: el mapa ya refleja el cambio (si tiene id)
+            raise
         self._asignar_ids(objeto, datos)
+        self._recordar(objeto)
         return id
 
     def actualizar(self, objeto: Usuario) -> bool:
@@ -75,16 +117,24 @@ class MapeadorUsuario(Mapeador[Usuario], RepositorioUsuario):
             self._escribir("actualizar", objeto, lambda: traducir_unico(lambda: self._escribir_actualizar(datos)))
         except NoEncontradoError:
             return False
+        except ContingenciaActivaError:
+            self._recordar(objeto)  # la escritura quedó respaldada: el mapa ya refleja el cambio
+            raise
         self._asignar_ids(objeto, datos)
+        self._recordar(objeto)
         return True
 
     def _a_contenido(self, operacion: str, objeto: Usuario) -> str:
         return a_json(self._a_datos(objeto, operacion))
 
     def buscar_por_id(self, id: int) -> Usuario:
+        recordado = self._recordado(id)
+        if recordado is not None:
+            return recordado
         usuarios = self._cargador().usuarios([id])
         if not usuarios:
             raise NoEncontradoError(f"No existe el usuario {id}")
+        self._recordar(usuarios[0])
         return usuarios[0]
 
     def buscar_por_filtro(self, filtro: str) -> list[Usuario]:
@@ -93,7 +143,8 @@ class MapeadorUsuario(Mapeador[Usuario], RepositorioUsuario):
     # --- RepositorioUsuario ---------------------------------------------------------------------
     def buscar_por_identificador_externo(self, identificador: str) -> Usuario | None:
         cuenta = CuentaAccesoOrm.objects.filter(identificador_externo=(identificador or "").strip()).first()
-        return self._uno(cuenta.titular_id) if cuenta else None
+        # Inicio de sesión: el usuario queda en el mapa (D-27).
+        return self._recordar(self._uno(cuenta.titular_id)) if cuenta else None
 
     def buscar_distribuidor_por_codigo(self, codigo: str) -> Distribuidor | None:
         fila = (
@@ -107,7 +158,7 @@ class MapeadorUsuario(Mapeador[Usuario], RepositorioUsuario):
 
     def buscar_por_correo(self, correo: str) -> Usuario | None:
         fila = UsuarioOrm.objects.filter(correo=(correo or "").strip().lower()).first()
-        return self._uno(fila.id) if fila else None
+        return self._recordar(self._uno(fila.id)) if fila else None
 
     def buscar_clientes(self, filtro: str) -> list[Cliente]:
         return self._cargar(self._filtrar(UsuarioOrm.objects.filter(tipo="CLIENTE"), filtro))  # type: ignore[return-value]
@@ -130,6 +181,8 @@ class MapeadorUsuario(Mapeador[Usuario], RepositorioUsuario):
         escribir = self._escribir_insertar if datos["_operacion"] == "insertar" else self._escribir_actualizar
         with transaction.atomic():
             traducir_unico(lambda: escribir(datos))
+        with self._cerrojo_mapa:
+            self._mapa.clear()  # la BD cambió por fuera del mapa
 
     # --- consultas ------------------------------------------------------------------------------
     @staticmethod

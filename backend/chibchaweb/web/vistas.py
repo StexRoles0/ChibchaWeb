@@ -361,7 +361,7 @@ class VistaValidacionSolicitud(VistaBase):
 
 
 class VistaSolicitudes(VistaBase):
-    """CU-DOM-01: ``POST /dominios/solicitudes`` (queda ``REGISTRADA``, D-19)."""
+    """CU-DOM-01: ``POST /dominios/solicitudes`` (guarda con el estado que dejó el envío, D-27)."""
 
     permission_classes = [EsCliente]
 
@@ -375,11 +375,10 @@ class VistaSolicitudes(VistaBase):
 
 
 class VistaEnvioSolicitud(VistaBase):
-    """CU-DOM-02: ``POST /dominios/solicitudes/envio``."""
+    """CU-DOM-02: ``POST /dominios/solicitudes/envio`` (no escribe: no abre transacción)."""
 
     permission_classes = [EsCliente]
 
-    @transaccional
     def post(self, request):
         s = _datos(ser.SolicitudDominioSerializer, request)
         return respuesta(

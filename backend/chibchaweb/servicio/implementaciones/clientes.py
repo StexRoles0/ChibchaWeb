@@ -144,10 +144,10 @@ class ServicioClientesImpl(ServicioClientes):
         return exito("Datos personales actualizados")
 
     def _guardar_pago(self, cliente: Cliente, datos: DatosPago) -> ResultadoOperacion:
-        errores = errores_de_pago(datos, self._catalogo, self._validador)
+        franquicia = buscar_franquicia(self._catalogo, datos.franquicia)  # una sola lectura (D-27)
+        errores = errores_de_pago(datos, self._catalogo, self._validador, franquicia)
         if errores:
             return fallo(errores[0])
-        franquicia = buscar_franquicia(self._catalogo, datos.franquicia)
         cliente.facturacion = Direccion(
             datos.linea_facturacion,
             datos.ciudad_facturacion,

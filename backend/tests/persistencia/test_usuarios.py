@@ -221,3 +221,21 @@ def test_correo_duplicado_lanza_duplicado_error(usuarios, cliente, nuevo_cliente
     with pytest.raises(DuplicadoError) as e:
         usuarios.insertar(nuevo_cliente())
     assert e.value.campo == "correo"
+
+
+def test_el_segundo_buscar_por_id_sale_del_mapa_y_el_catalogo_se_carga_una_vez(
+    usuarios, cliente, django_assert_num_queries
+):
+    """D-27: Identity Map en ``MapeadorUsuario`` y catálogo perezoso en ``MapeadorCatalogo``."""
+    from chibchaweb.persistencia.mapeadores import MapeadorCatalogo
+
+    usuarios.buscar_por_id(cliente.id)  # puede leer la BD si el mapa no lo tiene
+    with django_assert_num_queries(0):
+        assert usuarios.buscar_por_id(cliente.id).correo == cliente.correo
+    catalogo = MapeadorCatalogo()
+    catalogo.listar_paquetes()
+    with django_assert_num_queries(0):
+        catalogo.buscar_paquete(catalogo.listar_paquetes()[0].id)
+        catalogo.buscar_franquicia("visa")
+        catalogo.buscar_nivel_inicial()
+        catalogo.listar_roles()

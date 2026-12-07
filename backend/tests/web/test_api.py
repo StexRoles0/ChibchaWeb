@@ -107,14 +107,14 @@ def test_consultas_listado_y_detalle_del_administrador(admin, cliente_http):
 def test_dominios_validar_registrar_y_enviar(cliente_http):
     solicitud = {"nombre": "TiendaLaura", "extension": ".co"}
     assert cliente_http.post(f"{BASE}/dominios/solicitudes/validacion", solicitud, format="json").json()["valido"]
-    creada = cliente_http.post(f"{BASE}/dominios/solicitudes", solicitud, format="json")
-    assert creada.status_code == 201 and creada.json()["exito"]
     envio = cliente_http.post(f"{BASE}/dominios/solicitudes/envio", solicitud, format="json").json()
     assert envio["exito"] and "<dominio><nombre>tiendalaura</nombre>" in envio["xmlGenerado"]
     assert envio["solicitud"]["nombre"] == "TiendaLaura"
+    creada = cliente_http.post(f"{BASE}/dominios/solicitudes", solicitud, format="json")
+    assert creada.status_code == 201 and creada.json()["exito"]
     caido = {"nombre": "caida", "extension": ".com"}
-    cliente_http.post(f"{BASE}/dominios/solicitudes", caido, format="json")
     assert cliente_http.post(f"{BASE}/dominios/solicitudes/envio", caido, format="json").json()["exito"] is False
+    assert cliente_http.post(f"{BASE}/dominios/solicitudes", caido, format="json").json()["exito"]
 
 
 def test_soporte_registrar_escalar_y_resolver(cliente_http, soporte):

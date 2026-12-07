@@ -23,21 +23,26 @@ class ServicioEmpleadosImpl(ServicioEmpleados):
         self._catalogo = catalogo
 
     def validar_empleado(self, datos: DatosEmpleado) -> ResultadoValidacion:
+        return validacion(self._errores(datos, self._rol(datos.id_cargo)))
+
+    @staticmethod
+    def _errores(datos: DatosEmpleado, rol: Rol | None) -> list[str]:
         errores = errores_de_usuario(
             nombre=datos.nombre, documento=datos.documento, correo=datos.correo, telefono=datos.telefono
         )
-        if self._rol(datos.id_cargo) is None:
+        if rol is None:
             errores.append("idCargo: El cargo no existe")
-        return validacion(errores)
+        return errores
 
     def crear_empleado(self, datos: DatosEmpleado) -> ResultadoOperacion:
-        errores = self.validar_empleado(datos).errores
+        rol = self._rol(datos.id_cargo)  # una sola lectura del cargo (D-27)
+        errores = self._errores(datos, rol)
         if errores:
             return fallo(errores[0])
         duplicado = self._duplicado(datos, None)
         if duplicado:
             return fallo(duplicado)
-        empleado = Empleado(datos.nombre, datos.correo, datos.telefono, datos.documento, self._rol(datos.id_cargo))  # type: ignore[arg-type]
+        empleado = Empleado(datos.nombre, datos.correo, datos.telefono, datos.documento, rol)  # type: ignore[arg-type]
         try:
             return exito("Empleado creado", self._usuarios.insertar(empleado))
         except ContingenciaActivaError:
@@ -49,7 +54,8 @@ class ServicioEmpleadosImpl(ServicioEmpleados):
         empleado = self._buscar(id_empleado)
         if not empleado.activo:
             return fallo("Un empleado inactivo no se puede modificar")
-        errores = self.validar_empleado(cambios).errores
+        rol = self._rol(cambios.id_cargo)  # una sola lectura del cargo (D-27)
+        errores = self._errores(cambios, rol)
         if errores:
             return fallo(errores[0])
         duplicado = self._duplicado(cambios, empleado)
@@ -60,7 +66,7 @@ class ServicioEmpleadosImpl(ServicioEmpleados):
             empleado.correo = cambios.correo
             empleado.telefono = cambios.telefono
             empleado.documento = cambios.documento
-            empleado.rol = self._rol(cambios.id_cargo)  # type: ignore[assignment]
+            empleado.rol = rol  # type: ignore[assignment]
             self._usuarios.actualizar(empleado)
         except ContingenciaActivaError:
             return en_contingencia()

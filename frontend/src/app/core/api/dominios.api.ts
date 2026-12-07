@@ -29,7 +29,7 @@ export class DominiosApi {
     );
   }
 
-  /** `POST /dominios/solicitudes` → `registrarSolicitudDominio` (queda `REGISTRADA`; D-19); 201. */
+  /** `POST /dominios/solicitudes` → `registrarSolicitudDominio` (después de `envio`, con el estado recordado; D-27); 201 o 202 en contingencia. */
   registrarSolicitudDominio(solicitud: SolicitudDominio): Observable<ResultadoOperacion> {
     return this.http.post<ResultadoOperacion>(`${this.base}/dominios/solicitudes`, solicitud);
   }

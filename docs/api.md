@@ -122,7 +122,7 @@ Regla: una vista llama **una** operación de servicio. Excepción: el callback d
 |---|---|---|---|
 | `POST /dominios/solicitudes/validacion` | `EsCliente` | `{ nombre, extension }` → `ResultadoValidacion` | `validarSolicitud` |
 | `POST /dominios/solicitudes/envio` | `EsCliente` | `{ nombre, extension }` → `ResultadoEnvio` | `generarYEnviarSolicitudXML` |
-| `POST /dominios/solicitudes` | `EsCliente` | `{ nombre, extension }` → 201 `ResultadoOperacion` | `registrarSolicitudDominio` (ver P-03) |
+| `POST /dominios/solicitudes` | `EsCliente` | `{ nombre, extension }` → 201 `ResultadoOperacion` | `registrarSolicitudDominio` (después de `envio`, D-27) |
 
 ### Soporte: `ServicioSoporte`
 | Verbo y ruta | Permiso | Cuerpo → respuesta | Operación |
